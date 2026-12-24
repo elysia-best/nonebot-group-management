@@ -1,8 +1,10 @@
+import asyncio
 from contextlib import asynccontextmanager
 from collections.abc import AsyncIterator
 
 import nonebot_plugin_localstore as localstore
 from sqlalchemy import event
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -60,8 +62,22 @@ class DatabaseManager:
     async def init_db(self) -> None:
         if self._initialized:
             return
-        async with self.engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
+        max_attempts = 5 if self.is_sqlite else 1
+        for attempt in range(max_attempts):
+            try:
+                async with self.engine.begin() as conn:
+                    await conn.run_sync(
+                        lambda sync_conn: Base.metadata.create_all(
+                            sync_conn, checkfirst=True
+                        )
+                    )
+                break
+            except OperationalError as exc:
+                msg = str(exc).lower()
+                is_race = "already exists" in msg or "database is locked" in msg
+                if not self.is_sqlite or not is_race or attempt == max_attempts - 1:
+                    raise
+                await asyncio.sleep(0.05 * (attempt + 1))
         self._initialized = True
 
     async def close(self) -> None:

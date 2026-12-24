@@ -12,6 +12,11 @@ if Path(".env.dev").exists():
 else:
     os.environ["ENVIRONMENT"] = "test"
 
+# 隔离 pytest-xdist 多进程启动时的默认数据库与 Web 凭据文件
+os.environ.setdefault("GM_DB_URL", "sqlite+aiosqlite:///:memory:")
+os.environ.setdefault("GM_WEB_ADMIN_PASSWORD", "test-password-123")
+os.environ.setdefault("GM_WEB_SECRET_KEY", "test-secret-key-for-unit-tests")
+
 
 def pytest_collection_modifyitems(items: list[pytest.Item]):
     pytest_asyncio_tests = (item for item in items if is_async_test(item))

@@ -1,9 +1,11 @@
+import os
 import hmac
 import json
 import time
 import base64
 import hashlib
 import secrets
+import tempfile
 from pathlib import Path
 from dataclasses import dataclass
 
@@ -71,21 +73,50 @@ def ensure_credentials() -> WebCredentials:
         secret_key = secrets.token_urlsafe(32)
 
     if not cfg.gm_web_admin_password or not cfg.gm_web_secret_key:
+        tmp_path: Path | None = None
         try:
-            cred_path.write_text(
-                json.dumps(
-                    {
-                        "username": cfg.gm_web_admin_username,
-                        "password": password,
-                        "secret_key": secret_key,
-                    },
-                    ensure_ascii=False,
-                    indent=2,
-                ),
-                encoding="utf-8",
+            payload = json.dumps(
+                {
+                    "username": cfg.gm_web_admin_username,
+                    "password": password,
+                    "secret_key": secret_key,
+                },
+                ensure_ascii=False,
+                indent=2,
             )
+            fd, raw_tmp = tempfile.mkstemp(
+                dir=cred_path.parent,
+                prefix=".web_credentials.",
+                suffix=".tmp",
+            )
+            tmp_path = Path(raw_tmp)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(payload)
+            try:
+                os.replace(tmp_path, cred_path)
+            except PermissionError:
+                # Windows 上另一进程并发读取/替换目标文件时安全回退读取已有凭据
+                if cred_path.exists():
+                    stored_existing = json.loads(cred_path.read_text(encoding="utf-8"))
+                    password = (
+                        cfg.gm_web_admin_password
+                        or stored_existing.get("password")
+                        or password
+                    )
+                    secret_key = (
+                        cfg.gm_web_secret_key
+                        or stored_existing.get("secret_key")
+                        or secret_key
+                    )
+                    generated_password = False
         except Exception as exc:
             logger.warning(f"保存 Web 凭据文件失败: {exc}")
+        finally:
+            if tmp_path is not None and tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
 
     if generated_password:
         logger.warning(
