@@ -190,7 +190,7 @@ def create_web_app() -> FastAPI:
             }
             for b in bots_map.values()
         ]
-        recent_logs, _ = await service.repo.list_audit_logs(page=1, page_size=12)
+        recent_logs, _total = await service.repo.list_audit_logs(page=1, page_size=12)
         return {
             "stats": stats,
             "bots": bots_info,

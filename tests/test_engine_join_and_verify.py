@@ -73,7 +73,7 @@ async def test_join_audit_qq_auto_approved_and_risk_tips(isolated_service):
         group_key=group_key,
         user_id="U1",
         request_token="jr1",
-        auto_approved_strategy_id="strat_1",
+        auto_approved_strategy_id="strategy_1",
     )
     d_auto = await svc.join_audit.evaluate_request(req_auto, settings)
     assert d_auto.decision == "auto_approved"

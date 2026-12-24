@@ -203,7 +203,7 @@ def fake_qq_interaction_event(button_data: str, **field) -> "InteractionCreateEv
     from nonebot.adapters.qq.event import InteractionCreateEvent
     from nonebot.adapters.qq.models.common import (
         ButtonInteractionData,
-        ButtonInteractionResolved,
+        ButtonInteractionContent,
     )
 
     defaults = {
@@ -217,7 +217,7 @@ def fake_qq_interaction_event(button_data: str, **field) -> "InteractionCreateEv
         "group_member_openid": "USER_OPENID_1",
         "application_id": "app-001",
         "data": ButtonInteractionData(
-            resolved=ButtonInteractionResolved(
+            resolved=ButtonInteractionContent(
                 button_data=button_data,
                 button_id="gm_verify_btn",
             )

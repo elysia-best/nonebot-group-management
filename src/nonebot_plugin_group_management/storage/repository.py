@@ -1,8 +1,9 @@
 import json
-from typing import Any
+from typing import Any, cast
 from datetime import datetime, timezone, timedelta
 
 from sqlalchemy import func, delete, select, update
+from sqlalchemy.engine import CursorResult
 
 from .models import (
     AuditLogRow,
@@ -268,7 +269,7 @@ class GroupManagementRepository:
                 delete(BannedWordRow).where(BannedWordRow.group_key == group_key)
             )
             await sess.commit()
-            return int(res.rowcount or 0)
+            return int(cast(CursorResult[Any], res).rowcount or 0)
 
     # ---------- Auto Replies ----------
 
@@ -571,7 +572,7 @@ class GroupManagementRepository:
                 .values(status="cancelled")
             )
             await sess.commit()
-            return int(res.rowcount or 0)
+            return int(cast(CursorResult[Any], res).rowcount or 0)
 
     # ---------- Warnings ----------
 
@@ -710,7 +711,7 @@ class GroupManagementRepository:
                 )
             )
             await sess.commit()
-            return int(res.rowcount or 0) > 0
+            return int(cast(CursorResult[Any], res).rowcount or 0) > 0
 
     async def list_blacklist(self, group_key: str) -> list[BlacklistRow]:
         async with self.db.session() as sess:
@@ -868,4 +869,4 @@ class GroupManagementRepository:
                 delete(AuditLogRow).where(AuditLogRow.created_at < cutoff)
             )
             await sess.commit()
-            return int(res.rowcount or 0)
+            return int(cast(CursorResult[Any], res).rowcount or 0)

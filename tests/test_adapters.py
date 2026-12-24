@@ -109,10 +109,10 @@ async def test_registry_routes_qq_official(isolated_service):
         ],
     )
     results = await registry.execute_plan(
-        bot,
+        bot,  # type: ignore[arg-type]
         "GROUP_OPENID",
         plan,
-        event_id="evt-1",  # type: ignore[arg-type]
+        event_id="evt-1",
     )
     assert all(r.success for r in results)
     bot.approval_join_request.assert_awaited_once()
