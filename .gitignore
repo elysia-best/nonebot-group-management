@@ -183,3 +183,6 @@ config/
 
 .DS_Store
 junit.xml
+
+# npm
+node_modules/
