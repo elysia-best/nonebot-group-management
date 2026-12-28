@@ -100,6 +100,15 @@ async def handle_moderation(bot: Bot, event: Event, matcher: Matcher) -> None:
             settings,
         )
 
+    if (
+        violation is None
+        and settings.ai.enabled
+        and settings.ai.message_audit_enabled
+        and not (ctx.is_admin and settings.ai.exempt_admins)
+        and len(ctx.plain_text.strip()) >= settings.ai.min_message_length
+    ):
+        violation = await service.ai_audit.audit_message(ctx, settings)
+
     if violation is None:
         return
 

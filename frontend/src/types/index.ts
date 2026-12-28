@@ -58,6 +58,10 @@ export interface GroupSettings {
     auto_reject_empty_comment: boolean;
     reject_reason_template: string;
     notify_group_on_manual: boolean;
+    enable_level_check?: boolean;
+    new_account_level_threshold?: number;
+    very_low_level_threshold?: number;
+    veteran_level_threshold?: number;
   };
   verification: {
     enabled: boolean;
@@ -113,6 +117,49 @@ export interface GroupSettings {
     escalation_steps: EscalationStep[];
     notify_on_punish: boolean;
   };
+  ai: {
+    enabled: boolean;
+    provider_id: number | null;
+    join_audit_enabled: boolean;
+    message_audit_enabled: boolean;
+    exempt_admins: boolean;
+    custom_rules: string;
+    message_violation_threshold: number;
+    message_default_action: "none" | "delete" | "warn" | "mute" | "kick" | "ban";
+    max_auto_action: "none" | "delete" | "warn" | "mute" | "kick" | "ban";
+    delete_violation_message: boolean;
+    mute_duration_sec: number;
+    min_message_length: number;
+  };
+}
+
+export interface AIProviderItem {
+  id: number;
+  name: string;
+  base_url: string;
+  api_key_masked: string;
+  has_api_key: boolean;
+  model: string;
+  timeout_sec: number;
+  temperature: number;
+  max_tokens: number;
+  enabled: boolean;
+  is_default: boolean;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface AIProviderTestResult {
+  ok: boolean;
+  latency_ms: number;
+  model: string;
+  reply: string | null;
+  error: string | null;
+}
+
+export interface AIPromptsPreview {
+  join_audit_system_prompt: string;
+  message_audit_system_prompt: string;
 }
 
 export interface GroupItem {
@@ -170,6 +217,18 @@ export interface JoinRequestItem {
     is_bot?: boolean;
     apply_source?: string;
     auto_approved_strategy_id?: string | null;
+    user_level?: number | null;
+    user_bio?: string;
+    is_new_account?: boolean;
+    ai_audit?: {
+      risk_score: number;
+      decision: string;
+      reason: string;
+      prompt_injection_detected?: boolean;
+      provider_name?: string;
+      model?: string;
+      fallback?: boolean;
+    };
   };
   risk_score: number;
   risk_reasons: string[];

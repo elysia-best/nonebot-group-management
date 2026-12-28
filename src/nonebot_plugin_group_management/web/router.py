@@ -16,6 +16,8 @@ from .schemas import (
     AutoReplyCreate,
     AutoReplyUpdate,
     BlacklistCreate,
+    AIProviderCreate,
+    AIProviderUpdate,
     BannedWordCreate,
     BannedWordUpdate,
     JoinRejectRequest,
@@ -24,12 +26,43 @@ from .schemas import (
 )
 from ..context import make_group_key
 from ..services import get_service
+from ..engine.ai_prompts import (
+    JOIN_AUDIT_SYSTEM_PROMPT,
+    MESSAGE_AUDIT_SYSTEM_PROMPT,
+)
 
 STATIC_DIR = Path(__file__).parent / "static"
 
 
 def _iso(dt: Any) -> str | None:
     return dt.isoformat() if dt is not None else None
+
+
+def _mask_api_key(api_key: str) -> tuple[str, bool]:
+    if not api_key:
+        return "", False
+    if len(api_key) <= 8:
+        return "****", True
+    return f"{api_key[:3]}****{api_key[-4:]}", True
+
+
+def _serialize_ai_provider(row: Any) -> dict[str, Any]:
+    masked, has_key = _mask_api_key(row.api_key or "")
+    return {
+        "id": row.id,
+        "name": row.name,
+        "base_url": row.base_url,
+        "api_key_masked": masked,
+        "has_api_key": has_key,
+        "model": row.model,
+        "timeout_sec": row.timeout_sec,
+        "temperature": row.temperature,
+        "max_tokens": row.max_tokens,
+        "enabled": row.enabled,
+        "is_default": row.is_default,
+        "created_at": _iso(row.created_at),
+        "updated_at": _iso(row.updated_at),
+    }
 
 
 def _serialize_banned_word(row: Any) -> dict[str, Any]:
@@ -656,6 +689,115 @@ def create_web_app() -> FastAPI:
             detail={"warn_id": warn_id},
         )
         return _serialize_warning(row)
+
+    # ---------- AI Providers & Prompts ----------
+
+    @app.get("/api/v1/ai/providers")
+    async def list_ai_providers(
+        _: str = Depends(require_admin),
+    ) -> dict[str, Any]:
+        rows = await get_service().repo.list_ai_providers()
+        return {"items": [_serialize_ai_provider(r) for r in rows]}
+
+    @app.post("/api/v1/ai/providers")
+    async def create_ai_provider(
+        body: AIProviderCreate,
+        admin: str = Depends(require_admin),
+    ) -> dict[str, Any]:
+        repo = get_service().repo
+        row = await repo.create_ai_provider(
+            name=body.name,
+            base_url=body.base_url,
+            api_key=body.api_key,
+            model=body.model,
+            timeout_sec=body.timeout_sec,
+            temperature=body.temperature,
+            max_tokens=body.max_tokens,
+            enabled=body.enabled,
+            is_default=body.is_default,
+        )
+        await repo.add_audit_log(
+            group_key="global",
+            adapter="web",
+            module="ai_config",
+            action="create_ai_provider",
+            operator_id=admin,
+            detail={
+                "provider_id": row.id,
+                "name": row.name,
+                "base_url": row.base_url,
+                "model": row.model,
+                "is_default": row.is_default,
+            },
+        )
+        return _serialize_ai_provider(row)
+
+    @app.put("/api/v1/ai/providers/{provider_id}")
+    async def update_ai_provider(
+        provider_id: int,
+        body: AIProviderUpdate,
+        admin: str = Depends(require_admin),
+    ) -> dict[str, Any]:
+        repo = get_service().repo
+        fields = body.model_dump(exclude_unset=True)
+        row = await repo.update_ai_provider(provider_id, **fields)
+        if row is None:
+            raise HTTPException(status_code=404, detail="AI 提供商不存在")
+        await repo.add_audit_log(
+            group_key="global",
+            adapter="web",
+            module="ai_config",
+            action="update_ai_provider",
+            operator_id=admin,
+            detail={
+                "provider_id": row.id,
+                "name": row.name,
+                "base_url": row.base_url,
+                "model": row.model,
+                "is_default": row.is_default,
+                "updated_fields": [k for k in fields if k != "api_key"],
+            },
+        )
+        return _serialize_ai_provider(row)
+
+    @app.delete("/api/v1/ai/providers/{provider_id}")
+    async def delete_ai_provider(
+        provider_id: int,
+        admin: str = Depends(require_admin),
+    ) -> dict[str, bool]:
+        repo = get_service().repo
+        ok = await repo.delete_ai_provider(provider_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="AI 提供商不存在")
+        await repo.add_audit_log(
+            group_key="global",
+            adapter="web",
+            module="ai_config",
+            action="delete_ai_provider",
+            operator_id=admin,
+            detail={"provider_id": provider_id},
+        )
+        return {"deleted": True}
+
+    @app.post("/api/v1/ai/providers/{provider_id}/test")
+    async def run_ai_provider_test(
+        provider_id: int,
+        _: str = Depends(require_admin),
+    ) -> dict[str, Any]:
+        svc = get_service()
+        row = await svc.repo.get_ai_provider(provider_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="AI 提供商不存在")
+        return await svc.ai_audit.test_provider(row)
+
+    @app.get("/api/v1/ai/prompts")
+    async def get_ai_prompts(
+        _: str = Depends(require_admin),
+    ) -> dict[str, str]:
+        return {
+            "join_audit_system_prompt": JOIN_AUDIT_SYSTEM_PROMPT,
+            "message_audit_system_prompt": MESSAGE_AUDIT_SYSTEM_PROMPT,
+        }
 
     # ---------- Audit Logs ----------
 

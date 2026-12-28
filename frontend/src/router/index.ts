@@ -5,6 +5,7 @@ import DashboardView from "../views/DashboardView.vue";
 import GroupConfigView from "../views/GroupConfigView.vue";
 import JoinRequestsView from "../views/JoinRequestsView.vue";
 import ModerationView from "../views/ModerationView.vue";
+import AIConfigView from "../views/AIConfigView.vue";
 
 const router = createRouter({
   history: createWebHashHistory(),
@@ -14,6 +15,7 @@ const router = createRouter({
     { path: "/groups", name: "groups", component: GroupConfigView },
     { path: "/join-requests", name: "join-requests", component: JoinRequestsView },
     { path: "/moderation", name: "moderation", component: ModerationView },
+    { path: "/ai-config", name: "ai-config", component: AIConfigView },
   ],
 });
 

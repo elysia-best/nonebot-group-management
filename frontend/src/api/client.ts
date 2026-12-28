@@ -11,6 +11,9 @@ import type {
   Paginated,
   WarningItem,
   AdapterCapabilities,
+  AIProviderItem,
+  AIProviderTestResult,
+  AIPromptsPreview,
 } from "../types";
 
 const TOKEN_KEY = "gm_admin_token";
@@ -252,5 +255,56 @@ export const api = {
     qs.set("page", String(params.page || 1));
     qs.set("page_size", String(params.page_size || 20));
     return request<Paginated<AuditLogItem>>(`/audit-logs?${qs.toString()}`);
+  },
+  listAIProviders() {
+    return request<{ items: AIProviderItem[] }>("/ai/providers");
+  },
+  createAIProvider(body: {
+    name: string;
+    base_url: string;
+    api_key: string;
+    model: string;
+    timeout_sec?: number;
+    temperature?: number;
+    max_tokens?: number;
+    enabled?: boolean;
+    is_default?: boolean;
+  }) {
+    return request<AIProviderItem>("/ai/providers", {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  },
+  updateAIProvider(
+    id: number,
+    body: Partial<{
+      name: string;
+      base_url: string;
+      api_key: string;
+      model: string;
+      timeout_sec: number;
+      temperature: number;
+      max_tokens: number;
+      enabled: boolean;
+      is_default: boolean;
+    }>
+  ) {
+    return request<AIProviderItem>(`/ai/providers/${id}`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    });
+  },
+  deleteAIProvider(id: number) {
+    return request<{ deleted: boolean }>(`/ai/providers/${id}`, {
+      method: "DELETE",
+    });
+  },
+  testAIProvider(id: number) {
+    return request<AIProviderTestResult>(`/ai/providers/${id}/test`, {
+      method: "POST",
+    });
+  },
+  getAIPrompts() {
+    return request<AIPromptsPreview>("/ai/prompts");
   },
 };

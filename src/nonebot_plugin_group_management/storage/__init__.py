@@ -3,6 +3,7 @@ from .models import (
     AuditLogRow,
     AutoReplyRow,
     BlacklistRow,
+    AIProviderRow,
     BannedWordRow,
     GroupConfigRow,
     JoinRequestRow,
@@ -11,6 +12,7 @@ from .models import (
 )
 from .schemas import (
     QARule,
+    AIConfig,
     MatchMode,
     ActionPlan,
     ActionType,
@@ -30,13 +32,19 @@ from .schemas import (
     ViolationResult,
     BannedWordConfig,
     PunishmentConfig,
+    AIJoinAuditResult,
     JoinRequestStatus,
     VerificationConfig,
+    AIMessageAuditResult,
 )
 from .database import DatabaseManager, get_db, set_db
 from .repository import GroupManagementRepository
 
 __all__ = [
+    "AIConfig",
+    "AIJoinAuditResult",
+    "AIMessageAuditResult",
+    "AIProviderRow",
     "ActionPlan",
     "ActionType",
     "AntiSpamConfig",

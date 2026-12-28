@@ -1,3 +1,5 @@
+from typing import TYPE_CHECKING
+
 from .banned_words import normalize_text
 from ..adapters.base import NormalizedJoinRequest
 from ..storage.schemas import (
@@ -6,9 +8,13 @@ from ..storage.schemas import (
     JoinDecision,
     GroupSettings,
     JoinAuditMode,
+    AIJoinAuditResult,
     JoinRequestStatus,
 )
 from ..storage.repository import GroupManagementRepository
+
+if TYPE_CHECKING:
+    from .ai_audit import AIAuditEngine
 
 
 def _match_qa(rule: QARule, answer: str) -> bool:
@@ -34,10 +40,15 @@ def _match_qa(rule: QARule, answer: str) -> bool:
 
 
 class JoinAuditEngine:
-    """统一入群申请预审引擎（关键词 / 问答 / 黑名单 / 风控评分 / 人工兜底）"""
+    """统一入群申请预审引擎（关键词 / 问答 / 黑名单 / 等级风控 / AI 审核 / 人工兜底）"""
 
-    def __init__(self, repo: GroupManagementRepository) -> None:
+    def __init__(
+        self,
+        repo: GroupManagementRepository,
+        ai_audit: "AIAuditEngine | None" = None,
+    ) -> None:
         self.repo = repo
+        self.ai_audit = ai_audit
 
     async def evaluate_request(
         self,
@@ -45,17 +56,26 @@ class JoinAuditEngine:
         settings: GroupSettings,
     ) -> JoinDecision:
         cfg = settings.join_audit
-        verify_info_dict = {
+        is_new_account = (
+            cfg.enable_level_check
+            and req.user_level is not None
+            and req.user_level < cfg.new_account_level_threshold
+        )
+        verify_info_dict: dict[str, object] = {
             "comment": req.comment,
             "qa_pairs": [{"question": q, "answer": a} for q, a in req.qa_pairs],
             "risk_tips": req.risk_tips,
             "is_bot": req.is_bot,
             "apply_source": req.apply_source,
             "auto_approved_strategy_id": req.auto_approved_strategy_id,
+            "user_level": req.user_level,
+            "user_bio": req.user_bio,
+            "is_new_account": is_new_account,
         }
 
         combined_answer = " ".join([req.comment, *(a for _, a in req.qa_pairs)]).strip()
         norm_combined = normalize_text(combined_answer, strip_separators=False)
+        norm_bio = normalize_text(req.user_bio, strip_separators=False)
 
         # 0. QQ 官方策略已自动通过：仅记录状态与日志，不重复调用审批接口
         if req.auto_approved_strategy_id is not None:
@@ -152,29 +172,54 @@ class JoinAuditEngine:
         risk_score = 0
         risk_reasons: list[str] = []
         keyword_approved = False
+        hard_rejected = False
 
         # Bot 标记
         if req.is_bot and cfg.reject_bots:
             risk_score = max(risk_score, 95)
             risk_reasons.append("检测到机器人账号申请")
+            hard_rejected = True
 
         # 官方风险提示
         if req.risk_tips:
             risk_score += 45
             risk_reasons.append(f"平台风险提示：{req.risk_tips}")
 
-        # 拒绝关键词
+        # 拒绝关键词（覆盖附言、问答与个人签名/Bio）
         for kw in cfg.reject_keywords:
             kw_norm = normalize_text(kw, strip_separators=False).strip()
-            if kw_norm and kw_norm in norm_combined:
+            if kw_norm and (kw_norm in norm_combined or kw_norm in norm_bio):
                 risk_score += 80
                 risk_reasons.append(f"命中拒绝关键词「{kw}」")
+                hard_rejected = True
                 break
 
         # 空附言
         if cfg.auto_reject_empty_comment and not combined_answer:
             risk_score += 50
             risk_reasons.append("入群附言为空")
+
+        # 账号等级梯度风控（等级越低风险分越高）
+        if cfg.enable_level_check and req.user_level is not None:
+            lv = req.user_level
+            if lv < cfg.very_low_level_threshold:
+                risk_score += 45
+                risk_reasons.append(
+                    f"极低等级新号（Lv.{lv} < {cfg.very_low_level_threshold}）"
+                )
+            elif lv < cfg.new_account_level_threshold:
+                risk_score += 30
+                risk_reasons.append(
+                    f"低等级新号（Lv.{lv} < {cfg.new_account_level_threshold}）"
+                )
+            elif lv < 16:
+                risk_score += 15
+                risk_reasons.append(f"较新账号（Lv.{lv} < 16）")
+            elif lv >= cfg.veteran_level_threshold and not hard_rejected:
+                risk_score = max(0, risk_score - 10)
+                risk_reasons.append(
+                    f"高活跃老号信誉加分(Lv.{lv} >= {cfg.veteran_level_threshold}, -10)"
+                )
 
         # 近期高频被拒申请
         recent_rejects = await self.repo.count_recent_rejections(
@@ -212,6 +257,31 @@ class JoinAuditEngine:
                     risk_reasons.append(f"命中放行暗号「{kw}」")
                     break
 
+        # AI 融合审核（已命中硬性拒绝或已达自动拒绝阈值时跳过以节省 Token）
+        ai_force_manual = False
+        ai_fallback_res: AIJoinAuditResult | None = None
+        if (
+            self.ai_audit is not None
+            and settings.ai.enabled
+            and settings.ai.join_audit_enabled
+            and not hard_rejected
+            and risk_score < cfg.risk_auto_reject_score
+        ):
+            ai_res = await self.ai_audit.audit_join_request(req, settings)
+            verify_info_dict["ai_audit"] = ai_res.model_dump()
+            if ai_res.fallback:
+                ai_fallback_res = ai_res
+            else:
+                risk_score = max(risk_score, ai_res.risk_score)
+                if ai_res.prompt_injection_detected:
+                    risk_reasons.append("AI检测到提示词注入企图")
+                if ai_res.reason:
+                    risk_reasons.append(f"AI审核：{ai_res.reason}")
+                if ai_res.decision == "reject":
+                    risk_score = max(risk_score, cfg.risk_auto_reject_score)
+                elif ai_res.decision == "manual":
+                    ai_force_manual = True
+
         risk_score = min(max(risk_score, 0), 100)
 
         # 决策判定
@@ -219,6 +289,8 @@ class JoinAuditEngine:
             decision = "manual"
         elif risk_score >= cfg.risk_auto_reject_score:
             decision = "reject"
+        elif ai_force_manual:
+            decision = "manual"
         elif keyword_approved and risk_score < cfg.risk_manual_score:
             decision = "approve"
         elif risk_score >= cfg.risk_manual_score:
@@ -262,6 +334,23 @@ class JoinAuditEngine:
             if decision == "reject"
             else ("风控通过自动同意" if decision == "approve" else None),
         )
+        if ai_fallback_res is not None:
+            await self.repo.add_audit_log(
+                group_key=req.group_key,
+                adapter=req.adapter_name,
+                module="join_audit",
+                action="ai_fallback",
+                user_id=req.user_id,
+                operator_id="system",
+                detail={
+                    "request_id": row.id,
+                    "reason": ai_fallback_res.reason,
+                    "provider_name": ai_fallback_res.provider_name,
+                    "model": ai_fallback_res.model,
+                },
+                success=False,
+                error_message=ai_fallback_res.reason,
+            )
         return JoinDecision(
             request_id=row.id,
             decision=decision,

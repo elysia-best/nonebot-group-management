@@ -7,6 +7,7 @@ from nonebot.adapters import Bot, Event
 from nonebot_plugin_apscheduler import scheduler
 
 from .engine import (
+    AIAuditEngine,
     WelcomeEngine,
     AntiSpamEngine,
     AutoReplyEngine,
@@ -84,7 +85,8 @@ class GroupManagementService:
     ) -> None:
         self.repo = repo or GroupManagementRepository()
         self.registry = registry or create_default_registry()
-        self.join_audit = JoinAuditEngine(self.repo)
+        self.ai_audit = AIAuditEngine(self.repo)
+        self.join_audit = JoinAuditEngine(self.repo, ai_audit=self.ai_audit)
         self.verification = VerificationEngine(self.repo)
         self.welcome = WelcomeEngine()
         self.banned_words = BannedWordEngine(self.repo)

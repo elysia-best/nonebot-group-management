@@ -112,6 +112,13 @@ onMounted(load);
               <td>
                 <div><strong>{{ r.username || r.user_id }}</strong></div>
                 <div class="page-subtitle"><code>{{ r.user_id }}</code></div>
+                <div v-if="r.verify_info.user_level !== undefined && r.verify_info.user_level !== null" class="row-gap" style="margin-top: 4px">
+                  <span class="badge badge-info">Lv.{{ r.verify_info.user_level }}</span>
+                  <span v-if="r.verify_info.is_new_account" class="badge badge-warn">新号</span>
+                </div>
+                <div v-if="r.verify_info.user_bio" class="page-subtitle" style="margin-top: 4px; max-width: 220px">
+                  签名：{{ r.verify_info.user_bio }}
+                </div>
               </td>
               <td style="max-width: 280px">
                 <div>{{ r.comment || "（无附言）" }}</div>
@@ -132,6 +139,12 @@ onMounted(load);
                 </span>
                 <div v-for="(reason, i) in r.risk_reasons" :key="i" class="page-subtitle">
                   · {{ reason }}
+                </div>
+                <div v-if="r.verify_info.ai_audit" class="page-subtitle" style="margin-top: 4px">
+                  <span class="badge badge-info">
+                    AI: {{ r.verify_info.ai_audit.decision }} ({{ r.verify_info.ai_audit.risk_score }})
+                  </span>
+                  <span v-if="r.verify_info.ai_audit.reason"> {{ r.verify_info.ai_audit.reason }}</span>
                 </div>
               </td>
               <td>

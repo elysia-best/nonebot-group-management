@@ -38,6 +38,7 @@ function logout() {
       <router-link class="nav-item" to="/groups">分群配置</router-link>
       <router-link class="nav-item" to="/join-requests">入群审批</router-link>
       <router-link class="nav-item" to="/moderation">警告与日志</router-link>
+      <router-link class="nav-item" to="/ai-config">AI 配置</router-link>
       <div class="sidebar-footer">
         <span>👤 {{ username }}</span>
         <button class="btn btn-secondary btn-sm" @click="logout">退出</button>

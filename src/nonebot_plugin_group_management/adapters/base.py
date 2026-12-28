@@ -32,6 +32,8 @@ class NormalizedJoinRequest(BaseModel):
     group_key: str
     user_id: str
     username: str = ""
+    user_level: int | None = None
+    user_bio: str = ""
     request_token: str = ""
     sub_type: str = "add"
     comment: str = ""

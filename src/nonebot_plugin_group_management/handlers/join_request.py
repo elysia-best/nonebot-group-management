@@ -1,7 +1,11 @@
 from nonebot import logger, on_notice, on_request
 from nonebot.adapters import Bot, Event
 
-from ..context import resolve_qq_group_name, resolve_qq_member_info
+from ..context import (
+    resolve_user_profile,
+    resolve_qq_group_name,
+    resolve_qq_member_info,
+)
 from ..services import get_service
 from ..adapters.base import NormalizedJoinRequest
 from ..storage.schemas import ActionPlan, ActionType, PlannedAction
@@ -20,6 +24,17 @@ async def process_normalized_join_request(
             meta = await resolve_qq_member_info(bot, req.group_id, req.user_id)
             if meta.username:
                 req = req.model_copy(update={"username": meta.username})
+    elif req.adapter_name == "OneBot V11":
+        profile = await resolve_user_profile(bot, req.user_id)
+        updates: dict[str, object] = {}
+        if profile.nickname and (not req.username or req.username == req.user_id):
+            updates["username"] = profile.nickname
+        if req.user_level is None and profile.level is not None:
+            updates["user_level"] = profile.level
+        if not req.user_bio and profile.bio:
+            updates["user_bio"] = profile.bio
+        if updates:
+            req = req.model_copy(update=updates)
     _, settings = await service.repo.get_or_create_group(
         group_key=req.group_key,
         adapter=req.adapter_name,

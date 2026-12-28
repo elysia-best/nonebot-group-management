@@ -86,6 +86,10 @@ class JoinAuditConfig(BaseModel):
     auto_reject_empty_comment: bool = False
     reject_reason_template: str = "未通过入群审核：{reason}"
     notify_group_on_manual: bool = True
+    enable_level_check: bool = True
+    new_account_level_threshold: int = Field(default=10, ge=1, le=100)
+    very_low_level_threshold: int = Field(default=5, ge=1, le=100)
+    veteran_level_threshold: int = Field(default=32, ge=1, le=200)
 
 
 class VerificationConfig(BaseModel):
@@ -168,6 +172,23 @@ class PunishmentConfig(BaseModel):
     notify_on_punish: bool = True
 
 
+class AIConfig(BaseModel):
+    """分群 AI 智能审核与群管配置"""
+
+    enabled: bool = False
+    provider_id: int | None = None
+    join_audit_enabled: bool = True
+    message_audit_enabled: bool = True
+    exempt_admins: bool = True
+    custom_rules: str = Field(default="", max_length=1000)
+    message_violation_threshold: int = Field(default=70, ge=1, le=100)
+    message_default_action: PunishAction = PunishAction.WARN
+    max_auto_action: PunishAction = PunishAction.MUTE
+    delete_violation_message: bool = True
+    mute_duration_sec: int = Field(default=600, ge=60)
+    min_message_length: int = Field(default=4, ge=0, le=500)
+
+
 class GroupSettings(BaseModel):
     """单个群的完整配置模型（前后端与决策层共享）"""
 
@@ -177,6 +198,7 @@ class GroupSettings(BaseModel):
     banned_words: BannedWordConfig = Field(default_factory=BannedWordConfig)
     anti_spam: AntiSpamConfig = Field(default_factory=AntiSpamConfig)
     punishment: PunishmentConfig = Field(default_factory=PunishmentConfig)
+    ai: AIConfig = Field(default_factory=AIConfig)
 
 
 class PlannedAction(BaseModel):
@@ -236,3 +258,29 @@ class JoinDecision(BaseModel):
     risk_reasons: list[str] = Field(default_factory=list)
     reject_reason: str | None = None
     add_blacklist: bool = False
+
+
+class AIJoinAuditResult(BaseModel):
+    """AI 入群审核结构化输出"""
+
+    risk_score: int = Field(default=50, ge=0, le=100)
+    decision: str = "manual"  # "approve" | "reject" | "manual"
+    reason: str = ""
+    prompt_injection_detected: bool = False
+    provider_name: str = ""
+    model: str = ""
+    fallback: bool = False
+
+
+class AIMessageAuditResult(BaseModel):
+    """AI 群消息审核结构化输出"""
+
+    violation: bool = False
+    risk_score: int = Field(default=0, ge=0, le=100)
+    category: str = ""
+    suggested_action: PunishAction = PunishAction.NONE
+    reason: str = ""
+    prompt_injection_detected: bool = False
+    provider_name: str = ""
+    model: str = ""
+    fallback: bool = False

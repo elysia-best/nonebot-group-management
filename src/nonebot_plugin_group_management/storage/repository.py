@@ -9,6 +9,7 @@ from .models import (
     AuditLogRow,
     AutoReplyRow,
     BlacklistRow,
+    AIProviderRow,
     BannedWordRow,
     GroupConfigRow,
     JoinRequestRow,
@@ -870,3 +871,99 @@ class GroupManagementRepository:
             )
             await sess.commit()
             return int(cast(CursorResult[Any], res).rowcount or 0)
+
+    # ---------- AI Providers ----------
+
+    async def create_ai_provider(
+        self,
+        *,
+        name: str,
+        base_url: str = "https://api.openai.com/v1",
+        api_key: str = "",
+        model: str = "gpt-4o-mini",
+        timeout_sec: int = 15,
+        temperature: float = 0.1,
+        max_tokens: int = 512,
+        enabled: bool = True,
+        is_default: bool = False,
+    ) -> AIProviderRow:
+        async with self.db.session() as sess:
+            if is_default:
+                await sess.execute(update(AIProviderRow).values(is_default=False))
+            row = AIProviderRow(
+                name=name,
+                base_url=base_url,
+                api_key=api_key,
+                model=model,
+                timeout_sec=timeout_sec,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                enabled=enabled,
+                is_default=is_default,
+            )
+            sess.add(row)
+            await sess.commit()
+            await sess.refresh(row)
+            return row
+
+    async def list_ai_providers(self) -> list[AIProviderRow]:
+        async with self.db.session() as sess:
+            res = await sess.scalars(
+                select(AIProviderRow).order_by(
+                    AIProviderRow.is_default.desc(), AIProviderRow.id.asc()
+                )
+            )
+            return list(res.all())
+
+    async def get_ai_provider(self, provider_id: int) -> AIProviderRow | None:
+        async with self.db.session() as sess:
+            return await sess.get(AIProviderRow, provider_id)
+
+    async def get_default_ai_provider(self) -> AIProviderRow | None:
+        async with self.db.session() as sess:
+            row = await sess.scalar(
+                select(AIProviderRow)
+                .where(AIProviderRow.enabled.is_(True))
+                .where(AIProviderRow.is_default.is_(True))
+                .limit(1)
+            )
+            if row is not None:
+                return row
+            return await sess.scalar(
+                select(AIProviderRow)
+                .where(AIProviderRow.enabled.is_(True))
+                .order_by(AIProviderRow.id.asc())
+                .limit(1)
+            )
+
+    async def update_ai_provider(
+        self,
+        provider_id: int,
+        **fields: Any,
+    ) -> AIProviderRow | None:
+        async with self.db.session() as sess:
+            row = await sess.get(AIProviderRow, provider_id)
+            if row is None:
+                return None
+            if fields.get("is_default") is True:
+                await sess.execute(
+                    update(AIProviderRow)
+                    .where(AIProviderRow.id != provider_id)
+                    .values(is_default=False)
+                )
+            for key, value in fields.items():
+                if value is not None and hasattr(row, key):
+                    setattr(row, key, value)
+            row.updated_at = _now_utc()
+            await sess.commit()
+            await sess.refresh(row)
+            return row
+
+    async def delete_ai_provider(self, provider_id: int) -> bool:
+        async with self.db.session() as sess:
+            row = await sess.get(AIProviderRow, provider_id)
+            if row is None:
+                return False
+            await sess.delete(row)
+            await sess.commit()
+            return True

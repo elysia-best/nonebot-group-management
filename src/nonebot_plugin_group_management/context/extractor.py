@@ -6,7 +6,7 @@ from nonebot import logger, get_driver
 from nonebot.adapters import Bot, Event
 from nonebot_plugin_uninfo import Session, get_session
 
-from .models import RoleLevel, UnifiedContext, make_group_key
+from .models import RoleLevel, UserProfile, UnifiedContext, make_group_key
 from ..config import get_config
 
 _K = TypeVar("_K")
@@ -88,12 +88,14 @@ class _TTLCache(Generic[_K, _V]):
 _role_cache = RoleCache()
 _qq_member_cache: _TTLCache[tuple[str, str, str], QQMemberMeta] = _TTLCache()
 _qq_group_name_cache: _TTLCache[tuple[str, str], str] = _TTLCache()
+_user_profile_cache: _TTLCache[tuple[str, str], UserProfile] = _TTLCache()
 
 
 def clear_role_cache() -> None:
     _role_cache.clear()
     _qq_member_cache.clear()
     _qq_group_name_cache.clear()
+    _user_profile_cache.clear()
 
 
 def is_superuser(user_id: str) -> bool:
@@ -150,6 +152,68 @@ def _extract_event_id(event: Event) -> str | None:
     if val is not None and str(val):
         return str(val)
     return None
+
+
+def _parse_user_level(value: Any) -> int | None:
+    """规范化用户等级（存在时转 int，负数或非法值返回 None）"""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return None
+    if parsed < 0:
+        return None
+    return parsed
+
+
+async def resolve_user_profile(bot: Bot, user_id: str) -> UserProfile:
+    """查询并缓存扩展用户画像（昵称、等级、签名），仅 OneBot V11 支持，失败安全降级"""
+    try:
+        adapter_name = bot.adapter.get_name()
+    except Exception:
+        adapter_name = ""
+    if adapter_name != "OneBot V11":
+        return UserProfile()
+
+    cache_key = (str(bot.self_id), str(user_id))
+    cached = _user_profile_cache.get(cache_key)
+    if cached is not None:
+        return cached
+
+    try:
+        uid_int = int(user_id)
+    except (TypeError, ValueError):
+        return UserProfile()
+
+    try:
+        raw = await bot.call_api(
+            "get_stranger_info", user_id=uid_int, no_cache=False
+        )
+    except Exception as exc:
+        logger.debug(f"OneBot V11 用户画像查询失败({user_id}): {exc}")
+        return UserProfile()
+
+    if not isinstance(raw, dict):
+        return UserProfile()
+
+    nickname = str(raw.get("nickname") or "").strip()
+    raw_level = raw.get("qqLevel")
+    if raw_level is None:
+        raw_level = raw.get("level")
+    level = _parse_user_level(raw_level)
+
+    bio = ""
+    for key in ("long_nick", "personal_note", "sign", "bio"):
+        val = raw.get(key)
+        if isinstance(val, str) and val.strip():
+            bio = val.strip()
+            break
+
+    profile = UserProfile(nickname=nickname, level=level, bio=bio)
+    ttl = get_config().gm_qq_role_cache_ttl_sec
+    _user_profile_cache.set(cache_key, profile, ttl)
+    return profile
 
 
 async def resolve_qq_group_name(bot: Bot, group_id: str) -> str:

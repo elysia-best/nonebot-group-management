@@ -16,6 +16,15 @@ def make_group_key(adapter_name: str, group_id: str) -> str:
     return f"{adapter_name}:{group_id}"
 
 
+@dataclass(frozen=True)
+class UserProfile:
+    """跨适配器扩展用户画像（昵称、等级、个人签名）"""
+
+    nickname: str = ""
+    level: int | None = None
+    bio: str = ""
+
+
 @dataclass
 class UnifiedContext:
     """跨适配器统一群组事件上下文"""
@@ -27,6 +36,8 @@ class UnifiedContext:
     user_id: str
     group_name: str = ""
     user_name: str = ""
+    user_level: int | None = None
+    user_bio: str = ""
     role_level: RoleLevel = RoleLevel.MEMBER
     message_id: str | None = None
     event_id: str | None = None

@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { api } from "../api/client";
 import type {
+  AIProviderItem,
   AutoReplyItem,
   BannedWordItem,
   GroupItem,
@@ -14,7 +15,8 @@ type TabKey =
   | "welcome"
   | "banword"
   | "reply"
-  | "antispam";
+  | "antispam"
+  | "ai";
 
 const groups = ref<GroupItem[]>([]);
 const selectedKey = ref("");
@@ -23,6 +25,7 @@ const settings = ref<GroupSettings | null>(null);
 const activeTab = ref<TabKey>("audit");
 const toast = ref<{ msg: string; error?: boolean } | null>(null);
 const saving = ref(false);
+const aiProviders = ref<AIProviderItem[]>([]);
 
 // Keyword string helpers
 const acceptKwText = ref("");
@@ -57,6 +60,12 @@ async function loadGroups() {
   groups.value = data.items;
   if (!selectedKey.value && groups.value.length > 0) {
     selectedKey.value = groups.value[0].group_key;
+  }
+  try {
+    const prov = await api.listAIProviders();
+    aiProviders.value = prov.items;
+  } catch {
+    // ignore
   }
 }
 
@@ -318,6 +327,9 @@ async function createManualGroup() {
         </button>
         <button :class="['tab', { active: activeTab === 'antispam' }]" @click="activeTab = 'antispam'">
           反垃圾与惩罚
+        </button>
+        <button :class="['tab', { active: activeTab === 'ai' }]" @click="activeTab = 'ai'">
+          AI 智能群管
         </button>
       </div>
 
@@ -812,6 +824,93 @@ async function createManualGroup() {
           >
             删除
           </button>
+        </div>
+      </div>
+
+      <!-- 7. AI Smart Moderation -->
+      <div v-show="activeTab === 'ai'" class="card">
+        <h3>AI 智能审核与群管（OpenAI ChatCompletion）</h3>
+        <div class="form-grid" style="margin-bottom: 14px">
+          <label class="switch-row">
+            <input v-model="settings.ai.enabled" type="checkbox" />
+            启用本群 AI 智能审核
+          </label>
+          <label class="switch-row">
+            <input v-model="settings.ai.join_audit_enabled" type="checkbox" />
+            启用入群申请 AI 审核
+          </label>
+          <label class="switch-row">
+            <input v-model="settings.ai.message_audit_enabled" type="checkbox" />
+            启用群消息 AI 违规审核
+          </label>
+          <label class="switch-row">
+            <input v-model="settings.ai.exempt_admins" type="checkbox" />
+            豁免管理员与群主消息
+          </label>
+          <label class="switch-row">
+            <input v-model="settings.ai.delete_violation_message" type="checkbox" />
+            消息违规时自动撤回
+          </label>
+        </div>
+
+        <div class="form-grid">
+          <div class="field">
+            <label>绑定 AI 提供商</label>
+            <select v-model="settings.ai.provider_id" class="select">
+              <option :value="null">跟随全局默认提供商</option>
+              <option v-for="p in aiProviders" :key="p.id" :value="p.id">
+                {{ p.name }}（{{ p.model }}）
+              </option>
+            </select>
+          </div>
+          <div class="field">
+            <label>消息违规判定阈值（1..100）</label>
+            <input
+              v-model.number="settings.ai.message_violation_threshold"
+              type="number"
+              class="input"
+            />
+          </div>
+          <div class="field">
+            <label>AI 默认惩罚动作</label>
+            <select v-model="settings.ai.message_default_action" class="select">
+              <option value="none">仅记录</option>
+              <option value="delete">仅撤回</option>
+              <option value="warn">警告</option>
+              <option value="mute">禁言</option>
+              <option value="kick">踢出</option>
+              <option value="ban">封禁</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>AI 自动执行最高惩罚上限</label>
+            <select v-model="settings.ai.max_auto_action" class="select">
+              <option value="delete">仅撤回</option>
+              <option value="warn">警告</option>
+              <option value="mute">禁言</option>
+              <option value="kick">踢出</option>
+              <option value="ban">封禁</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>触发审核最短消息长度</label>
+            <input v-model.number="settings.ai.min_message_length" type="number" class="input" />
+          </div>
+          <div class="field">
+            <label>禁言时长（秒）</label>
+            <input v-model.number="settings.ai.mute_duration_sec" type="number" class="input" />
+          </div>
+        </div>
+
+        <div class="field" style="margin-top: 12px">
+          <label>群自定义审核补充规则（最多 1000 字，受安全边界隔离保护）</label>
+          <textarea
+            v-model="settings.ai.custom_rules"
+            class="textarea"
+            rows="4"
+            maxlength="1000"
+            placeholder="例如：禁止讨论外挂、代考、站外引流广告；正常技术交流放行。"
+          />
         </div>
       </div>
     </template>
