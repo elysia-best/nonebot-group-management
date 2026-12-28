@@ -28,6 +28,7 @@ async def handle_member_joined(bot: Bot, event: Event) -> None:
             adapter=ctx.adapter_name,
             bot_self_id=ctx.bot_self_id,
             group_id=ctx.group_id,
+            group_name=ctx.group_name,
             user_id=ctx.user_id,
             username=ctx.user_name,
             settings=settings,

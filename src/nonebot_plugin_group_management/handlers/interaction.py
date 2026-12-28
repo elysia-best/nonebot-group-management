@@ -29,7 +29,9 @@ async def handle_qq_interaction(bot: Bot, event: Event) -> None:
 
     if button_data.startswith("gm_verify:"):
         token = button_data.removeprefix("gm_verify:")
-        outcome = await service.verification.submit_button_token(token, ctx.user_id)
+        outcome = await service.verification.submit_button_token(
+            token, ctx.user_id, username=ctx.user_name
+        )
         if outcome is None:
             await executor.ack_interaction(bot, interaction_id=interaction_id, code=1)
             return

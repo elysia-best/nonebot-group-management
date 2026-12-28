@@ -95,6 +95,7 @@ class VerificationEngine:
         username: str,
         settings: GroupSettings,
         capabilities: AdapterCapabilities,
+        group_name: str = "",
     ) -> tuple[PendingVerificationRow, ActionPlan]:
         cfg = settings.verification
         actual_mode, question, expected_answer, button_token = self._select_challenge(
@@ -133,6 +134,9 @@ class VerificationEngine:
 
         prompt_text = (
             cfg.prompt_template.replace("{user_name}", username or user_id)
+            .replace("{user_id}", user_id)
+            .replace("{group_name}", group_name or group_id)
+            .replace("{group_id}", group_id)
             .replace("{timeout}", str(cfg.timeout_sec))
             .replace("{question}", question)
             .replace("{attempts}", str(cfg.max_attempts))
@@ -226,6 +230,14 @@ class VerificationEngine:
         )
         return actions
 
+    @staticmethod
+    def _resolve_display_name(row: PendingVerificationRow, username: str = "") -> str:
+        if row.username and row.username != row.user_id:
+            return row.username
+        if username and username != row.user_id:
+            return username
+        return row.username or row.user_id
+
     async def submit_answer(
         self,
         group_key: str,
@@ -234,10 +246,16 @@ class VerificationEngine:
         settings: GroupSettings,
         *,
         message_id: str | None = None,
+        username: str = "",
     ) -> VerifyOutcome | None:
         row = await self.repo.get_active_verification(group_key, user_id)
         if row is None:
             return None
+
+        display_name = self._resolve_display_name(row, username)
+        if display_name != row.username:
+            await self.repo.update_verification(row.id, username=display_name)
+            row.username = display_name
 
         now = datetime.now(timezone.utc)
         expires = (
@@ -366,12 +384,18 @@ class VerificationEngine:
         self,
         token: str,
         user_id: str,
+        *,
+        username: str = "",
     ) -> VerifyOutcome | None:
         row = await self.repo.get_verification_by_token(token)
         if row is None or row.user_id != user_id:
             return None
+        display_name = self._resolve_display_name(row, username)
         settings = await self.repo.get_group_settings(row.group_key)
-        await self.repo.update_verification(row.id, status=VerifyStatus.PASSED.value)
+        await self.repo.update_verification(
+            row.id, status=VerifyStatus.PASSED.value, username=display_name
+        )
+        row.username = display_name
         actions: list[PlannedAction] = [
             PlannedAction(action_type=ActionType.UNMUTE, target_user_id=row.user_id)
         ]

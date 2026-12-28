@@ -3,7 +3,7 @@ from datetime import timedelta
 
 from nonebot import logger
 from nonebot.adapters import Bot, Event
-from nonebot_plugin_alconna.uniseg import UniMessage
+from nonebot_plugin_alconna.uniseg import At, Text, UniMessage
 
 from .base import (
     ExecutionResult,
@@ -12,6 +12,7 @@ from .base import (
     NormalizedJoinRequest,
 )
 from ..context.models import make_group_key
+from ..context.extractor import resolve_qq_member_info
 
 
 def normalize_qq_join_request(bot: Bot, event: Any) -> NormalizedJoinRequest:
@@ -204,6 +205,21 @@ class QQOfficialExecutor(GroupAdapterExecutor):
             detail=f"QQ deleted message {message_id}",
         )
 
+    async def _render_plain_message(
+        self, bot: Bot, group_id: str, message: str | UniMessage
+    ) -> str:
+        if not isinstance(message, UniMessage):
+            return message
+        parts: list[str] = []
+        for seg in message:
+            if isinstance(seg, Text):
+                parts.append(seg.text)
+            elif isinstance(seg, At) and seg.flag == "user" and seg.target:
+                meta = await resolve_qq_member_info(bot, group_id, str(seg.target))
+                if meta.username:
+                    parts.append(f"@{meta.username}")
+        return "".join(parts)
+
     async def send_group_message(
         self,
         bot: Bot,
@@ -214,9 +230,7 @@ class QQOfficialExecutor(GroupAdapterExecutor):
         event_id: str | None = None,
         msg_id: str | None = None,
     ) -> ExecutionResult:
-        plain = (
-            message.extract_plain_text() if isinstance(message, UniMessage) else message
-        )
+        plain = await self._render_plain_message(bot, group_id, message)
         resolved_event_id = event_id or (
             getattr(reply_event, "event_id", None) if reply_event is not None else None
         )

@@ -1,5 +1,6 @@
 import time
-from typing import Any
+from typing import Any, Generic, TypeVar
+from dataclasses import dataclass
 
 from nonebot import logger, get_driver
 from nonebot.adapters import Bot, Event
@@ -7,6 +8,17 @@ from nonebot_plugin_uninfo import Session, get_session
 
 from .models import RoleLevel, UnifiedContext, make_group_key
 from ..config import get_config
+
+_K = TypeVar("_K")
+_V = TypeVar("_V")
+
+
+@dataclass(frozen=True)
+class QQMemberMeta:
+    """QQ 官方群成员元数据缓存项"""
+
+    username: str = ""
+    role: RoleLevel = RoleLevel.MEMBER
 
 
 class RoleCache:
@@ -46,11 +58,42 @@ class RoleCache:
         self._store.clear()
 
 
+class _TTLCache(Generic[_K, _V]):
+    """轻量级内存 TTL 缓存（供 QQ 群名与群成员信息复用）"""
+
+    def __init__(self, max_size: int = 4096) -> None:
+        self._max_size = max_size
+        self._store: dict[_K, tuple[_V, float]] = {}
+
+    def get(self, key: _K) -> _V | None:
+        entry = self._store.get(key)
+        if entry is None:
+            return None
+        value, expires_at = entry
+        if time.monotonic() >= expires_at:
+            self._store.pop(key, None)
+            return None
+        return value
+
+    def set(self, key: _K, value: _V, ttl_sec: int) -> None:
+        if len(self._store) > self._max_size:
+            now = time.monotonic()
+            self._store = {k: v for k, v in self._store.items() if v[1] > now}
+        self._store[key] = (value, time.monotonic() + max(ttl_sec, 1))
+
+    def clear(self) -> None:
+        self._store.clear()
+
+
 _role_cache = RoleCache()
+_qq_member_cache: _TTLCache[tuple[str, str, str], QQMemberMeta] = _TTLCache()
+_qq_group_name_cache: _TTLCache[tuple[str, str], str] = _TTLCache()
 
 
 def clear_role_cache() -> None:
     _role_cache.clear()
+    _qq_member_cache.clear()
+    _qq_group_name_cache.clear()
 
 
 def is_superuser(user_id: str) -> bool:
@@ -109,23 +152,77 @@ def _extract_event_id(event: Event) -> str | None:
     return None
 
 
+async def resolve_qq_group_name(bot: Bot, group_id: str) -> str:
+    """查询并缓存 QQ 官方群名称（失败时安全返回空字符串）"""
+    if not group_id:
+        return ""
+    cache_key = (str(bot.self_id), group_id)
+    cached = _qq_group_name_cache.get(cache_key)
+    if cached is not None:
+        return cached
+
+    get_group_info = getattr(bot, "get_group_info", None)
+    if get_group_info is None:
+        return ""
+    try:
+        info = await get_group_info(group_id=group_id)
+        group_name = str(getattr(info, "group_name", "") or "").strip()
+    except Exception as exc:
+        logger.debug(f"QQ 群信息查询失败 ({group_id}): {exc}")
+        return ""
+
+    if group_name:
+        ttl = get_config().gm_qq_role_cache_ttl_sec
+        _qq_group_name_cache.set(cache_key, group_name, ttl)
+    return group_name
+
+
+async def resolve_qq_member_info(bot: Bot, group_id: str, user_id: str) -> QQMemberMeta:
+    """查询并缓存 QQ 官方群成员昵称与角色（失败时安全降级）"""
+    if not group_id or not user_id:
+        return QQMemberMeta()
+    cache_key = (str(bot.self_id), group_id, user_id)
+    cached = _qq_member_cache.get(cache_key)
+    if cached is not None:
+        return cached
+
+    get_member = getattr(bot, "get_group_member", None)
+    if get_member is None:
+        return QQMemberMeta()
+    try:
+        info = await get_member(group_openid=group_id, member_openid=user_id)
+        raw_role = getattr(info, "member_role", None)
+        raw_name = str(getattr(info, "username", "") or "").strip()
+        meta = QQMemberMeta(
+            username=raw_name,
+            role=_map_role_id(raw_role),
+        )
+    except Exception as exc:
+        logger.debug(f"QQ 群成员信息查询失败 ({group_id}/{user_id}): {exc}")
+        return QQMemberMeta()
+
+    ttl = get_config().gm_qq_role_cache_ttl_sec
+    _qq_member_cache.set(cache_key, meta, ttl)
+    _role_cache.set(str(bot.self_id), group_id, user_id, meta.role, ttl)
+    return meta
+
+
 async def _resolve_qq_group_role(bot: Bot, group_id: str, user_id: str) -> RoleLevel:
     cached = _role_cache.get(str(bot.self_id), group_id, user_id)
     if cached is not None:
         return cached
-    get_member = getattr(bot, "get_group_member", None)
-    if get_member is None:
-        return RoleLevel.MEMBER
-    try:
-        info = await get_member(group_openid=group_id, member_openid=user_id)
-        raw_role = getattr(info, "member_role", None)
-        role = _map_role_id(raw_role)
-    except Exception as exc:
-        logger.debug(f"QQ 群成员角色查询失败 ({group_id}/{user_id}): {exc}")
-        return RoleLevel.MEMBER
-    ttl = get_config().gm_qq_role_cache_ttl_sec
-    _role_cache.set(str(bot.self_id), group_id, user_id, role, ttl)
-    return role
+    meta = await resolve_qq_member_info(bot, group_id, user_id)
+    return meta.role
+
+
+def _extract_qq_event_username(event: Event) -> str:
+    username = str(getattr(event, "username", "") or "").strip()
+    if username:
+        return username
+    author = getattr(event, "author", None)
+    if author is not None:
+        return str(getattr(author, "username", "") or "").strip()
+    return ""
 
 
 def _extract_qq_fallback(
@@ -139,17 +236,16 @@ def _extract_qq_fallback(
     user_id = getattr(event, "member_openid", None) or getattr(
         event, "group_member_openid", None
     )
-    username = getattr(event, "username", "") or ""
+    username = _extract_qq_event_username(event)
     if not user_id:
         author = getattr(event, "author", None)
         if author is not None:
             user_id = getattr(author, "member_openid", None) or getattr(
                 author, "id", None
             )
-            username = username or getattr(author, "username", "") or ""
     if not user_id:
         return None
-    return str(group_id), "", str(user_id), str(username)
+    return str(group_id), "", str(user_id), username
 
 
 async def extract_context(bot: Bot, event: Event) -> UnifiedContext | None:
@@ -210,24 +306,45 @@ async def extract_context(bot: Bot, event: Event) -> UnifiedContext | None:
     if not group_id or not user_id:
         return None
 
-    # QQ 官方群聊目前 uninfo 不填充 member.role，
-    # 优先读取 author.member_role，否则带缓存查询
-    event_type = ""
-    try:
-        event_type = event.get_type()
-    except Exception:
-        event_type = str(getattr(event, "post_type", ""))
-    if (
-        adapter_name == "QQ"
-        and role_level == RoleLevel.MEMBER
-        and not is_superuser(user_id)
-        and event_type == "message"
-    ):
+    # QQ 官方群聊事件与 uninfo 通常缺少群名/昵称/角色，按需查官方 API 并缓存
+    if adapter_name == "QQ":
+        if not group_name or group_name == group_id:
+            resolved_group_name = await resolve_qq_group_name(bot, group_id)
+            if resolved_group_name:
+                group_name = resolved_group_name
+
+        if not user_name or user_name == user_id:
+            event_username = _extract_qq_event_username(event)
+            if event_username and event_username != user_id:
+                user_name = event_username
+
         author_role = getattr(getattr(event, "author", None), "member_role", None)
-        if author_role:
+        if role_level == RoleLevel.MEMBER and author_role:
             role_level = _map_role_id(author_role)
-        else:
-            role_level = await _resolve_qq_group_role(bot, group_id, user_id)
+
+        event_type = ""
+        try:
+            event_type = event.get_type()
+        except Exception:
+            event_type = str(getattr(event, "post_type", ""))
+        event_name = ""
+        try:
+            event_name = event.get_event_name()
+        except Exception:
+            event_name = ""
+
+        need_name = not user_name or user_name == user_id
+        need_role = (
+            role_level == RoleLevel.MEMBER
+            and not is_superuser(user_id)
+            and (event_type == "message" or event_name == "INTERACTION_CREATE")
+        )
+        if need_name or need_role:
+            meta = await resolve_qq_member_info(bot, group_id, user_id)
+            if need_name and meta.username:
+                user_name = meta.username
+            if role_level == RoleLevel.MEMBER and meta.role != RoleLevel.MEMBER:
+                role_level = meta.role
 
     if is_superuser(user_id):
         role_level = RoleLevel.SUPERUSER

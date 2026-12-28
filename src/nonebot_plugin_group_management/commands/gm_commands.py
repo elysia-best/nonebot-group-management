@@ -4,7 +4,11 @@ from nonebot_plugin_alconna import on_alconna
 from nonebot_plugin_alconna.uniseg import At, UniMessage
 
 from ..config import get_config
-from ..context import UnifiedContext, extract_context
+from ..context import (
+    UnifiedContext,
+    extract_context,
+    resolve_qq_member_info,
+)
 from ..services import get_service
 from ..storage.schemas import (
     QARule,
@@ -113,6 +117,14 @@ def _target_user_id(target: At | str) -> str:
     if isinstance(target, At):
         return str(target.target)
     return str(target).strip().lstrip("@")
+
+
+async def _resolve_target_name(bot: Bot, ctx: UnifiedContext, uid: str) -> str:
+    if ctx.adapter_name == "QQ":
+        meta = await resolve_qq_member_info(bot, ctx.group_id, uid)
+        if meta.username:
+            return meta.username
+    return uid
 
 
 async def _require_admin_ctx(bot: Bot, event: Event) -> UnifiedContext | None:
@@ -517,11 +529,12 @@ async def handle_gm(bot: Bot, event: Event, result: Arparma) -> None:
     if result.find("punish"):
         if result.find("punish.warn"):
             uid = _target_user_id(result.all_matched_args["target"])
+            target_name = await _resolve_target_name(bot, ctx, uid)
             reason = str(result.all_matched_args.get("reason") or "管理员手动警告")
             plan = await service.punishment.evaluate_punishment(
                 group_key=ctx.group_key,
                 user_id=uid,
-                user_name=uid,
+                user_name=target_name,
                 source="manual",
                 reason=reason,
                 action=PunishAction.WARN,
@@ -541,13 +554,14 @@ async def handle_gm(bot: Bot, event: Event, result: Arparma) -> None:
             )
         elif result.find("punish.warns"):
             uid = _target_user_id(result.all_matched_args["target"])
+            target_name = await _resolve_target_name(bot, ctx, uid)
             rows, total = await repo.list_warnings(
                 group_key=ctx.group_key, user_id=uid, active_only=True, page_size=10
             )
             if not rows:
-                await _send_reply(f"用户 {uid} 当前无有效警告。")
+                await _send_reply(f"用户 {target_name} 当前无有效警告。")
                 return
-            lines = [f"用户 {uid} 当前有效警告 {total} 次："]
+            lines = [f"用户 {target_name} 当前有效警告 {total} 次："]
             for w in rows:
                 lines.append(f"#{w.id} [{w.source}] {w.reason}")
             await _send_reply("\n".join(lines))
@@ -557,11 +571,12 @@ async def handle_gm(bot: Bot, event: Event, result: Arparma) -> None:
             await _send_reply(f"已撤销警告 #{wid}" if row else f"未找到警告记录 #{wid}")
         elif result.find("punish.mute"):
             uid = _target_user_id(result.all_matched_args["target"])
+            target_name = await _resolve_target_name(bot, ctx, uid)
             minutes = max(1, int(result.all_matched_args["minutes"]))
             plan = await service.punishment.evaluate_punishment(
                 group_key=ctx.group_key,
                 user_id=uid,
-                user_name=uid,
+                user_name=target_name,
                 source="manual",
                 reason="管理员禁言",
                 action=PunishAction.MUTE,
@@ -582,6 +597,7 @@ async def handle_gm(bot: Bot, event: Event, result: Arparma) -> None:
             )
         elif result.find("punish.unmute"):
             uid = _target_user_id(result.all_matched_args["target"])
+            target_name = await _resolve_target_name(bot, ctx, uid)
             plan = ActionPlan(
                 module="manual",
                 reason="管理员解除禁言",
@@ -589,7 +605,7 @@ async def handle_gm(bot: Bot, event: Event, result: Arparma) -> None:
                     PlannedAction(action_type=ActionType.UNMUTE, target_user_id=uid),
                     PlannedAction(
                         action_type=ActionType.SEND_MESSAGE,
-                        text=f"已解除 {uid} 的禁言。",
+                        text=f"已解除 {target_name} 的禁言。",
                     ),
                 ],
             )
@@ -606,10 +622,11 @@ async def handle_gm(bot: Bot, event: Event, result: Arparma) -> None:
             )
         elif result.find("punish.kick"):
             uid = _target_user_id(result.all_matched_args["target"])
+            target_name = await _resolve_target_name(bot, ctx, uid)
             plan = await service.punishment.evaluate_punishment(
                 group_key=ctx.group_key,
                 user_id=uid,
-                user_name=uid,
+                user_name=target_name,
                 source="manual",
                 reason="管理员移出群聊",
                 action=PunishAction.KICK,
@@ -629,11 +646,12 @@ async def handle_gm(bot: Bot, event: Event, result: Arparma) -> None:
             )
         elif result.find("punish.ban"):
             uid = _target_user_id(result.all_matched_args["target"])
+            target_name = await _resolve_target_name(bot, ctx, uid)
             reason = str(result.all_matched_args.get("reason") or "管理员封禁")
             plan = await service.punishment.evaluate_punishment(
                 group_key=ctx.group_key,
                 user_id=uid,
-                user_name=uid,
+                user_name=target_name,
                 source="manual",
                 reason=reason,
                 action=PunishAction.BAN,

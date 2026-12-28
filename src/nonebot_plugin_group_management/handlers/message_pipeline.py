@@ -35,6 +35,7 @@ async def handle_verification_answer(bot: Bot, event: Event, matcher: Matcher) -
         ctx.plain_text,
         settings,
         message_id=ctx.message_id,
+        username=ctx.user_name,
     )
     if outcome is None:
         return

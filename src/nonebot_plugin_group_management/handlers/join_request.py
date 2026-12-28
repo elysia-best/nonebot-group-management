@@ -1,6 +1,7 @@
 from nonebot import logger, on_notice, on_request
 from nonebot.adapters import Bot, Event
 
+from ..context import resolve_qq_group_name, resolve_qq_member_info
 from ..services import get_service
 from ..adapters.base import NormalizedJoinRequest
 from ..storage.schemas import ActionPlan, ActionType, PlannedAction
@@ -12,10 +13,18 @@ async def process_normalized_join_request(
     bot: Bot, req: NormalizedJoinRequest, raw_event: Event | None = None
 ) -> None:
     service = get_service()
+    group_name = ""
+    if req.adapter_name == "QQ":
+        group_name = await resolve_qq_group_name(bot, req.group_id)
+        if not req.username or req.username == req.user_id:
+            meta = await resolve_qq_member_info(bot, req.group_id, req.user_id)
+            if meta.username:
+                req = req.model_copy(update={"username": meta.username})
     _, settings = await service.repo.get_or_create_group(
         group_key=req.group_key,
         adapter=req.adapter_name,
         group_id=req.group_id,
+        group_name=group_name,
     )
     decision = await service.join_audit.evaluate_request(req, settings)
 
@@ -89,9 +98,14 @@ async def process_normalized_join_request(
     )
     if settings.join_audit.notify_group_on_manual:
         reasons = "；".join(decision.risk_reasons) or "需要管理员确认"
+        user_display = (
+            f"{req.username} ({req.user_id})"
+            if req.username and req.username != req.user_id
+            else req.user_id
+        )
         notice_text = (
             f"【待审批入群申请 #{decision.request_id}】\n"
-            f"用户：{req.username} ({req.user_id})\n"
+            f"用户：{user_display}\n"
             f"附言：{req.comment or '（无）'}\n"
             f"风控分：{decision.risk_score}（{reasons}）\n"
             f"处理：/gm audit approve {decision.request_id} 或前往 Web 后台审批"
