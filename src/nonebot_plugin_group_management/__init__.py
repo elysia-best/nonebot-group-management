@@ -1,5 +1,6 @@
 from nonebot import logger, require, get_driver
 from nonebot.plugin import PluginMetadata, inherit_supported_adapters
+from nonebot.adapters import Bot
 
 require("nonebot_plugin_uninfo")
 require("nonebot_plugin_alconna")
@@ -46,6 +47,22 @@ async def _on_startup() -> None:
     register_scheduler_jobs()
     mount_web_app()
     logger.info("[GroupManagement] 插件初始化完成")
+
+
+@_driver.on_bot_connect
+async def _on_bot_connect(bot: Bot) -> None:
+    if bot.adapter.get_name() != "QQ":
+        return
+    bot_info = getattr(bot, "bot_info", None)
+    intent = getattr(bot_info, "intent", None)
+    if getattr(bot_info, "use_websocket", False) and intent is not None:
+        if not getattr(intent, "interaction", False):
+            logger.warning(
+                "[GroupManagement] 检测到 QQ Bot WebSocket 模式未开启 "
+                "intents.interaction（默认关闭），点击验证按钮将无法收到 "
+                "INTERACTION_CREATE 事件并提示“请求第三方失败”；"
+                "请在 QQ_BOTS 中设置 intent.interaction=true。"
+            )
 
 
 @_driver.on_shutdown

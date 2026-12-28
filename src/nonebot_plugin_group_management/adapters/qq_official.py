@@ -465,12 +465,23 @@ class QQOfficialExecutor(GroupAdapterExecutor):
         interaction_id: str,
         code: int = 0,
     ) -> ExecutionResult:
-        await bot.put_interaction(  # type: ignore[attr-defined]
-            interaction_id=interaction_id,
-            code=code,
-        )
-        return ExecutionResult(
-            action="ack_interaction",
-            success=True,
-            detail=f"QQ interaction ack code={code}",
-        )
+        try:
+            await bot.put_interaction(  # type: ignore[attr-defined]
+                interaction_id=interaction_id,
+                code=code,
+            )
+            return ExecutionResult(
+                action="ack_interaction",
+                success=True,
+                detail=f"QQ interaction ack code={code}",
+            )
+        except Exception as exc:
+            logger.warning(
+                "QQ put_interaction 响应失败 "
+                f"(interaction_id={interaction_id}, code={code}): {exc}"
+            )
+            return ExecutionResult(
+                action="ack_interaction",
+                success=False,
+                detail=str(exc),
+            )

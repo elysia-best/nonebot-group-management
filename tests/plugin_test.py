@@ -231,6 +231,69 @@ async def test_qq_verification_without_member_api_uses_at_and_join_request_name(
 
 
 @pytest.mark.asyncio
+async def test_qq_interaction_acks_before_slow_api_calls(isolated_service):
+    from nonebot_plugin_group_management.storage.schemas import (
+        VerifyMode,
+        GroupSettings,
+    )
+    from nonebot_plugin_group_management.handlers.interaction import (
+        handle_qq_interaction,
+    )
+    from nonebot_plugin_group_management.handlers.member_change import (
+        handle_member_joined,
+    )
+
+    svc = isolated_service
+    group_key = "QQ:GROUP_OPENID_1"
+    settings = GroupSettings()
+    settings.verification.enabled = True
+    settings.verification.mode = VerifyMode.BUTTON
+    settings.verification.mute_before_verify = False
+    await svc.repo.update_group_settings(group_key, settings)
+
+    call_order: list[str] = []
+
+    async def _put_interaction(**kwargs):
+        call_order.append("put_interaction")
+
+    async def _get_group_info(**kwargs):
+        call_order.append("get_group_info")
+        raise RuntimeError("timeout")
+
+    async def _get_group_member(**kwargs):
+        call_order.append("get_group_member")
+        raise RuntimeError("11253")
+
+    qq_bot = SimpleNamespace(
+        adapter=SimpleNamespace(get_name=lambda: QQAdapter.get_name()),
+        self_id="qq_bot_3",
+        get_group_info=AsyncMock(side_effect=_get_group_info),
+        get_group_member=AsyncMock(side_effect=_get_group_member),
+        post_group_messages=AsyncMock(return_value=SimpleNamespace(id="qq-card-3")),
+        send_to_group=AsyncMock(return_value=SimpleNamespace(id="qq-msg-3")),
+        set_group_members_mute=AsyncMock(return_value=None),
+        delete_group_message=AsyncMock(return_value=None),
+        put_interaction=AsyncMock(side_effect=_put_interaction),
+    )
+
+    await handle_member_joined(qq_bot, fake_qq_member_add_event())  # type: ignore[arg-type]
+    row = await svc.repo.get_active_verification(group_key, "USER_OPENID_1")
+    assert row is not None
+    assert row.button_token is not None
+
+    call_order.clear()
+    inter_event = fake_qq_interaction_event(f"gm_verify:{row.button_token}")
+    await handle_qq_interaction(qq_bot, inter_event)  # type: ignore[arg-type]
+
+    # 必须在任何外部 HTTP 查询之前完成 put_interaction ACK（满足 QQ 3 秒限制）
+    assert call_order[0] == "put_interaction"
+    qq_bot.put_interaction.assert_awaited_once_with(
+        interaction_id="inter-001", code=0
+    )
+    assert qq_bot.send_to_group.await_count == 1
+
+
+@pytest.mark.asyncio
 async def test_qq_join_request_resolves_group_name_and_username(isolated_service):
     from nonebot_plugin_group_management.storage.schemas import (
         GroupSettings,
