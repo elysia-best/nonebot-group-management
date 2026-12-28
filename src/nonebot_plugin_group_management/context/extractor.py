@@ -87,6 +87,7 @@ class _TTLCache(Generic[_K, _V]):
 
 _role_cache = RoleCache()
 _qq_member_cache: _TTLCache[tuple[str, str, str], QQMemberMeta] = _TTLCache()
+_qq_username_cache: _TTLCache[tuple[str, str, str], str] = _TTLCache()
 _qq_group_name_cache: _TTLCache[tuple[str, str], str] = _TTLCache()
 _user_profile_cache: _TTLCache[tuple[str, str], UserProfile] = _TTLCache()
 
@@ -94,8 +95,20 @@ _user_profile_cache: _TTLCache[tuple[str, str], UserProfile] = _TTLCache()
 def clear_role_cache() -> None:
     _role_cache.clear()
     _qq_member_cache.clear()
+    _qq_username_cache.clear()
     _qq_group_name_cache.clear()
     _user_profile_cache.clear()
+
+
+def cache_qq_member_username(
+    bot_self_id: str, group_id: str, user_id: str, username: str
+) -> None:
+    """缓存事件或入群申请中已获得的 QQ 成员昵称，供无 get_group_member 权限时兜底"""
+    clean = str(username or "").strip()
+    if not group_id or not user_id or not clean or clean == user_id:
+        return
+    ttl = get_config().gm_qq_role_cache_ttl_sec
+    _qq_username_cache.set((str(bot_self_id), str(group_id), str(user_id)), clean, ttl)
 
 
 def is_superuser(user_id: str) -> bool:
@@ -250,20 +263,23 @@ async def resolve_qq_member_info(bot: Bot, group_id: str, user_id: str) -> QQMem
     if cached is not None:
         return cached
 
+    fallback_name = _qq_username_cache.get(cache_key) or ""
     get_member = getattr(bot, "get_group_member", None)
     if get_member is None:
-        return QQMemberMeta()
+        return QQMemberMeta(username=fallback_name)
     try:
         info = await get_member(group_openid=group_id, member_openid=user_id)
         raw_role = getattr(info, "member_role", None)
         raw_name = str(getattr(info, "username", "") or "").strip()
+        if raw_name and raw_name != user_id:
+            cache_qq_member_username(str(bot.self_id), group_id, user_id, raw_name)
         meta = QQMemberMeta(
-            username=raw_name,
+            username=raw_name or fallback_name,
             role=_map_role_id(raw_role),
         )
     except Exception as exc:
         logger.debug(f"QQ 群成员信息查询失败 ({group_id}/{user_id}): {exc}")
-        return QQMemberMeta()
+        return QQMemberMeta(username=fallback_name)
 
     ttl = get_config().gm_qq_role_cache_ttl_sec
     _qq_member_cache.set(cache_key, meta, ttl)
@@ -409,6 +425,9 @@ async def extract_context(bot: Bot, event: Event) -> UnifiedContext | None:
                 user_name = meta.username
             if role_level == RoleLevel.MEMBER and meta.role != RoleLevel.MEMBER:
                 role_level = meta.role
+
+        if user_name and user_name != user_id:
+            cache_qq_member_username(bot_self_id, group_id, user_id, user_name)
 
     if is_superuser(user_id):
         role_level = RoleLevel.SUPERUSER

@@ -1,3 +1,4 @@
+from enum import Enum
 from typing import Any
 from datetime import timedelta
 
@@ -12,7 +13,80 @@ from .base import (
     NormalizedJoinRequest,
 )
 from ..context.models import make_group_key
-from ..context.extractor import resolve_qq_member_info
+
+_QQ_EVENT_ID_REPLYABLE_EVENTS = frozenset(
+    {
+        "INTERACTION_CREATE",
+        "GROUP_ADD_ROBOT",
+        "GROUP_MEMBER_ADD",
+    }
+)
+_QQ_MSG_ID_REPLYABLE_EVENTS = frozenset(
+    {
+        "GROUP_AT_MESSAGE_CREATE",
+        "GROUP_MESSAGE_CREATE",
+    }
+)
+
+
+def _is_non_replyable_event_error(exc: Exception) -> bool:
+    code = getattr(exc, "code", None)
+    if code == 40034027:
+        return True
+    msg = str(exc)
+    return "40034027" in msg or "不能回复消息" in msg
+
+
+def _call_event_str(event: Event, method_name: str) -> str:
+    method = getattr(event, method_name, None)
+    if not callable(method):
+        return ""
+    try:
+        raw = method()
+    except Exception:
+        return ""
+    if isinstance(raw, Enum):
+        return str(raw.value)
+    return str(raw) if raw is not None else ""
+
+
+def _resolve_qq_reply_kwargs(
+    *,
+    reply_event: Event | None,
+    event_id: str | None,
+    msg_id: str | None,
+) -> dict[str, Any]:
+    """解析 QQ 官方消息接口可用的被动回复参数（非可回复事件不附带 event_id）"""
+    if reply_event is None:
+        if msg_id:
+            return {"msg_id": str(msg_id)}
+        if event_id:
+            return {"event_id": str(event_id)}
+        return {}
+
+    event_name = _call_event_str(reply_event, "get_event_name")
+    event_type = _call_event_str(reply_event, "get_type")
+
+    if event_name in _QQ_MSG_ID_REPLYABLE_EVENTS or event_type == "message":
+        resolved_msg_id = msg_id or getattr(reply_event, "id", None)
+        return {"msg_id": str(resolved_msg_id)} if resolved_msg_id else {}
+
+    if event_name in _QQ_EVENT_ID_REPLYABLE_EVENTS:
+        resolved_event_id = event_id or getattr(reply_event, "event_id", None)
+        return {"event_id": str(resolved_event_id)} if resolved_event_id else {}
+
+    if event_name or event_type:
+        # GROUP_JOIN_REQUEST 等系统通知事件不支持通过 event_id 被动回复，需改走主动消息
+        return {"msg_id": str(msg_id)} if msg_id else {}
+
+    # 兼容未实现 get_event_name / get_type 的轻量 mock 对象
+    resolved_msg_id = msg_id or getattr(reply_event, "id", None)
+    if resolved_msg_id:
+        return {"msg_id": str(resolved_msg_id)}
+    resolved_event_id = event_id or getattr(reply_event, "event_id", None)
+    if resolved_event_id:
+        return {"event_id": str(resolved_event_id)}
+    return {}
 
 
 def normalize_qq_join_request(bot: Bot, event: Any) -> NormalizedJoinRequest:
@@ -215,9 +289,7 @@ class QQOfficialExecutor(GroupAdapterExecutor):
             if isinstance(seg, Text):
                 parts.append(seg.text)
             elif isinstance(seg, At) and seg.flag == "user" and seg.target:
-                meta = await resolve_qq_member_info(bot, group_id, str(seg.target))
-                if meta.username:
-                    parts.append(f"@{meta.username}")
+                parts.append(f"<@{seg.target}>")
         return "".join(parts)
 
     async def send_group_message(
@@ -231,25 +303,37 @@ class QQOfficialExecutor(GroupAdapterExecutor):
         msg_id: str | None = None,
     ) -> ExecutionResult:
         plain = await self._render_plain_message(bot, group_id, message)
-        resolved_event_id = event_id or (
-            getattr(reply_event, "event_id", None) if reply_event is not None else None
-        )
-        resolved_msg_id = msg_id or (
-            getattr(reply_event, "id", None) if reply_event is not None else None
-        )
         kwargs: dict[str, Any] = {
             "group_openid": group_id,
             "message": plain,
+            **_resolve_qq_reply_kwargs(
+                reply_event=reply_event,
+                event_id=event_id,
+                msg_id=msg_id,
+            ),
         }
-        if resolved_msg_id:
-            kwargs["msg_id"] = str(resolved_msg_id)
-        elif resolved_event_id:
-            kwargs["event_id"] = str(resolved_event_id)
         try:
             resp = await bot.send_to_group(**kwargs)  # type: ignore[attr-defined]
         except Exception as exc:
+            if "event_id" in kwargs and _is_non_replyable_event_error(exc):
+                logger.info(
+                    f"QQ event_id 不可用于回复消息，尝试无 event_id 主动推送: {exc}"
+                )
+                kwargs.pop("event_id", None)
+                try:
+                    resp = await bot.send_to_group(**kwargs)  # type: ignore[attr-defined]
+                except Exception as retry_exc:
+                    exc = retry_exc
+                else:
+                    sent_id = getattr(resp, "id", None) if resp is not None else None
+                    return ExecutionResult(
+                        action="send_message",
+                        success=True,
+                        message_id=str(sent_id) if sent_id else None,
+                        detail="sent via QQ official API",
+                    )
             logger.warning(
-                f"QQ send_to_group 失败（可能超出主动推送配额或缺少回复ID）: {exc}"
+                f"QQ send_to_group 失败（可能未开启主动消息或超出推送配额）: {exc}"
             )
             return ExecutionResult(
                 action="send_message",
@@ -271,17 +355,18 @@ class QQOfficialExecutor(GroupAdapterExecutor):
         *,
         group_id: str,
         user_id: str,
-        prompt_text: str,
+        prompt_text: str | UniMessage,
         button_token: str | None = None,
         reply_event: Event | None = None,
         event_id: str | None = None,
         msg_id: str | None = None,
     ) -> ExecutionResult:
+        rendered_prompt = await self._render_plain_message(bot, group_id, prompt_text)
         if not button_token:
             return await self.send_group_message(
                 bot,
                 group_id=group_id,
-                message=prompt_text,
+                message=rendered_prompt,
                 reply_event=reply_event,
                 event_id=event_id,
                 msg_id=msg_id,
@@ -294,6 +379,7 @@ class QQOfficialExecutor(GroupAdapterExecutor):
                 RenderData,
                 InlineKeyboard,
                 MessageKeyboard,
+                MessageMarkdown,
                 InlineKeyboardRow,
             )
 
@@ -316,6 +402,9 @@ class QQOfficialExecutor(GroupAdapterExecutor):
                                             specify_user_ids=[user_id],
                                         ),
                                         data=f"gm_verify:{button_token}",
+                                        unsupport_tips=(
+                                            "当前版本暂不支持该按钮，请升级 QQ"
+                                        ),
                                     ),
                                 )
                             ]
@@ -325,23 +414,23 @@ class QQOfficialExecutor(GroupAdapterExecutor):
             )
             kwargs: dict[str, Any] = {
                 "group_openid": group_id,
-                "msg_type": 0,
-                "content": prompt_text,
+                "msg_type": 2,
+                "markdown": MessageMarkdown(content=rendered_prompt),
                 "keyboard": keyboard,
+                **_resolve_qq_reply_kwargs(
+                    reply_event=reply_event,
+                    event_id=event_id,
+                    msg_id=msg_id,
+                ),
             }
-            resolved_event_id = event_id or (
-                getattr(reply_event, "event_id", None)
-                if reply_event is not None
-                else None
-            )
-            resolved_msg_id = msg_id or (
-                getattr(reply_event, "id", None) if reply_event is not None else None
-            )
-            if resolved_msg_id:
-                kwargs["msg_id"] = str(resolved_msg_id)
-            elif resolved_event_id:
-                kwargs["event_id"] = str(resolved_event_id)
-            resp = await bot.post_group_messages(**kwargs)  # type: ignore[attr-defined]
+            try:
+                resp = await bot.post_group_messages(**kwargs)  # type: ignore[attr-defined]
+            except Exception as exc:
+                if "event_id" in kwargs and _is_non_replyable_event_error(exc):
+                    kwargs.pop("event_id", None)
+                    resp = await bot.post_group_messages(**kwargs)  # type: ignore[attr-defined]
+                else:
+                    raise
             sent_id = getattr(resp, "id", None) if resp is not None else None
             return ExecutionResult(
                 action="send_message",
@@ -350,14 +439,20 @@ class QQOfficialExecutor(GroupAdapterExecutor):
                 detail="sent QQ button verification card",
             )
         except Exception as exc:
-            logger.debug(f"QQ 按钮验证消息发送失败，自动降级为纯文本: {exc}")
+            logger.warning(f"QQ 按钮验证消息发送失败，自动降级为纯文本口令验证: {exc}")
+            fallback_prompt = rendered_prompt.replace(
+                "请点击下方按钮完成入群验证",
+                f"请发送验证口令 {button_token[:6]} 完成入群验证",
+            )
+            if button_token[:6] not in fallback_prompt:
+                fallback_prompt = (
+                    f"{fallback_prompt}\n"
+                    f"(按钮发送受限，请直接发送验证口令: {button_token[:6]})"
+                )
             return await self.send_group_message(
                 bot,
                 group_id=group_id,
-                message=(
-                    f"{prompt_text}\n"
-                    f"(按钮发送受限，请直接发送验证口令: {button_token[:6]})"
-                ),
+                message=fallback_prompt,
                 reply_event=reply_event,
                 event_id=event_id,
                 msg_id=msg_id,

@@ -115,12 +115,18 @@ async def test_qq_member_join_verification_and_welcome_display_names(isolated_se
     add_event = fake_qq_member_add_event()
     await handle_member_joined(qq_bot, add_event)  # type: ignore[arg-type]
 
-    # 验证卡片应显示昵称与群名，而不是 openid
+    # 验证卡片应使用 msg_type=2 + markdown + keyboard，同时 @ 用户与显示昵称、群名
     qq_bot.post_group_messages.assert_awaited_once()
-    verify_content = qq_bot.post_group_messages.await_args.kwargs["content"]
+    verify_kwargs = qq_bot.post_group_messages.await_args.kwargs
+    assert verify_kwargs["msg_type"] == 2
+    assert "content" not in verify_kwargs
+    assert verify_kwargs.get("keyboard") is not None
+    verify_content = verify_kwargs["markdown"].content
+    assert verify_kwargs.get("event_id") == "evt-add-001"
+    assert "msg_id" not in verify_kwargs
+    assert "<@USER_OPENID_1>" in verify_content
     assert "小明" in verify_content
     assert "星尘交流群" in verify_content
-    assert "USER_OPENID_1" not in verify_content
     assert "GROUP_OPENID_1" not in verify_content
 
     row = await svc.repo.get_active_verification(group_key, "USER_OPENID_1")
@@ -139,10 +145,89 @@ async def test_qq_member_join_verification_and_welcome_display_names(isolated_se
     sent_texts = [
         call.kwargs["message"] for call in qq_bot.send_to_group.await_args_list
     ]
+    assert all(
+        call.kwargs.get("event_id") == "evt-inter-001" and "msg_id" not in call.kwargs
+        for call in qq_bot.send_to_group.await_args_list
+    )
     assert any("小明" in text and "验证通过" in text for text in sent_texts)
-    assert any("@小明" in text and "星尘交流群" in text for text in sent_texts)
-    assert all("USER_OPENID_1" not in text for text in sent_texts)
+    assert any(
+        "<@USER_OPENID_1>" in text and "星尘交流群" in text for text in sent_texts
+    )
     assert all("GROUP_OPENID_1" not in text for text in sent_texts)
+
+
+@pytest.mark.asyncio
+async def test_qq_verification_without_member_api_uses_at_and_join_request_name(
+    isolated_service,
+):
+    from nonebot_plugin_group_management.storage.schemas import (
+        VerifyMode,
+        GroupSettings,
+        JoinAuditMode,
+    )
+    from nonebot_plugin_group_management.adapters.qq_official import (
+        normalize_qq_join_request,
+    )
+    from nonebot_plugin_group_management.handlers.join_request import (
+        process_normalized_join_request,
+    )
+    from nonebot_plugin_group_management.handlers.member_change import (
+        handle_member_joined,
+    )
+
+    svc = isolated_service
+    group_key = "QQ:GROUP_OPENID_1"
+    settings = GroupSettings()
+    settings.join_audit.enabled = True
+    settings.join_audit.mode = JoinAuditMode.MANUAL
+    settings.join_audit.notify_group_on_manual = False
+    settings.verification.enabled = True
+    settings.verification.mode = VerifyMode.BUTTON
+    settings.verification.mute_before_verify = False
+    # 模拟旧版模板中仍使用 {user_name}
+    settings.verification.prompt_template = (
+        "欢迎 {user_name}！请在 {timeout} 秒内完成验证：{question}"
+    )
+    await svc.repo.update_group_settings(group_key, settings)
+
+    qq_bot = SimpleNamespace(
+        adapter=SimpleNamespace(get_name=lambda: QQAdapter.get_name()),
+        self_id="qq_bot_2",
+        get_group_info=AsyncMock(
+            return_value=SimpleNamespace(
+                group_openid="GROUP_OPENID_1", group_name="测试群"
+            )
+        ),
+        # 模拟机器人无 get_group_member 权限（11253）
+        get_group_member=AsyncMock(side_effect=RuntimeError("11253 permission denied")),
+        # 模拟无 Markdown/Keyboard 权限，自动降级为文本口令验证
+        post_group_messages=AsyncMock(
+            side_effect=RuntimeError("50056 markdown/keyboard not permitted")
+        ),
+        send_to_group=AsyncMock(return_value=SimpleNamespace(id="qq-fallback-1")),
+    )
+
+    # 1. 有入群申请（username="小蓝"），get_group_member 失败时仍应保留昵称并 @ 用户
+    jr_event = fake_qq_join_request_event(member_openid="OPENID_A", username="小蓝")
+    req = normalize_qq_join_request(qq_bot, jr_event)  # type: ignore[arg-type]
+    await process_normalized_join_request(qq_bot, req, raw_event=jr_event)  # type: ignore[arg-type]
+
+    add_a = fake_qq_member_add_event(member_openid="OPENID_A", event_id="evt-a")
+    await handle_member_joined(qq_bot, add_a)  # type: ignore[arg-type]
+
+    msg_a = qq_bot.send_to_group.await_args.kwargs["message"]
+    assert "<@OPENID_A>" in msg_a
+    assert "小蓝" in msg_a
+    assert "请发送验证口令" in msg_a
+
+    # 2. 无入群申请且 get_group_member 失败时，不应暴露裸 openid，应替换为 <@OPENID_B>
+    qq_bot.send_to_group.reset_mock()
+    add_b = fake_qq_member_add_event(member_openid="OPENID_B", event_id="evt-b")
+    await handle_member_joined(qq_bot, add_b)  # type: ignore[arg-type]
+
+    msg_b = qq_bot.send_to_group.await_args.kwargs["message"]
+    assert msg_b.startswith("欢迎 <@OPENID_B>！")
+    assert msg_b.replace("<@OPENID_B>", "").find("OPENID_B") == -1
 
 
 @pytest.mark.asyncio
@@ -186,8 +271,17 @@ async def test_qq_join_request_resolves_group_name_and_username(isolated_service
 
     group_row, _ = await svc.repo.get_or_create_group(group_key)
     assert group_row.group_name == "开发讨论群"
-    notice_text = qq_bot.send_to_group.await_args.kwargs["message"]
-    assert "小红" in notice_text
+    notice_kwargs = qq_bot.send_to_group.await_args.kwargs
+    assert "小红" in notice_kwargs["message"]
+    assert "event_id" not in notice_kwargs
+    assert "msg_id" not in notice_kwargs
+
+    # 即使未传入 raw_event，也不应附带 GROUP_JOIN_REQUEST 的 event_id
+    qq_bot.send_to_group.reset_mock()
+    await process_normalized_join_request(qq_bot, req, raw_event=None)  # type: ignore[arg-type]
+    notice_kwargs_no_raw = qq_bot.send_to_group.await_args.kwargs
+    assert "event_id" not in notice_kwargs_no_raw
+    assert "msg_id" not in notice_kwargs_no_raw
 
 
 @pytest.mark.asyncio

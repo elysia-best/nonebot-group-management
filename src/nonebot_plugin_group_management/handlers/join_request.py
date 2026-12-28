@@ -5,6 +5,7 @@ from ..context import (
     resolve_user_profile,
     resolve_qq_group_name,
     resolve_qq_member_info,
+    cache_qq_member_username,
 )
 from ..services import get_service
 from ..adapters.base import NormalizedJoinRequest
@@ -24,6 +25,10 @@ async def process_normalized_join_request(
             meta = await resolve_qq_member_info(bot, req.group_id, req.user_id)
             if meta.username:
                 req = req.model_copy(update={"username": meta.username})
+        if req.username and req.username != req.user_id:
+            cache_qq_member_username(
+                req.bot_self_id, req.group_id, req.user_id, req.username
+            )
     elif req.adapter_name == "OneBot V11":
         profile = await resolve_user_profile(bot, req.user_id)
         updates: dict[str, object] = {}
@@ -67,7 +72,7 @@ async def process_normalized_join_request(
             plan=plan,
             user_id=req.user_id,
             event=raw_event,
-            event_id=req.event_id,
+            event_id=None if req.adapter_name == "QQ" else req.event_id,
         )
         return
 
@@ -93,7 +98,7 @@ async def process_normalized_join_request(
             plan=plan,
             user_id=req.user_id,
             event=raw_event,
-            event_id=req.event_id,
+            event_id=None if req.adapter_name == "QQ" else req.event_id,
         )
         return
 
@@ -143,7 +148,7 @@ async def process_normalized_join_request(
             plan=plan,
             user_id=req.user_id,
             event=raw_event,
-            event_id=req.event_id,
+            event_id=None if req.adapter_name == "QQ" else req.event_id,
         )
 
 

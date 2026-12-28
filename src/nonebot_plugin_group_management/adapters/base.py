@@ -150,7 +150,7 @@ class GroupAdapterExecutor(ABC):
         *,
         group_id: str,
         user_id: str,
-        prompt_text: str,
+        prompt_text: str | UniMessage,
         button_token: str | None = None,
         reply_event: Event | None = None,
         event_id: str | None = None,
@@ -238,20 +238,20 @@ class AdapterRegistry:
 
             if action.action_type == ActionType.SEND_MESSAGE:
                 button_token = action.metadata.get("button_token")
+                uni_msg: str | UniMessage = action.metadata.get(
+                    "uni_message", action.text or ""
+                )
                 if button_token:
                     return await executor.send_verification_prompt(
                         bot,
                         group_id=group_id,
                         user_id=action.target_user_id or "",
-                        prompt_text=action.text or "",
+                        prompt_text=uni_msg,
                         button_token=str(button_token),
                         reply_event=event,
                         event_id=event_id,
                         msg_id=msg_id,
                     )
-                uni_msg: str | UniMessage = action.metadata.get(
-                    "uni_message", action.text or ""
-                )
                 return await executor.send_group_message(
                     bot,
                     group_id=group_id,

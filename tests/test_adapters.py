@@ -148,3 +148,107 @@ async def test_registry_generic_fallback_degrades_gracefully(isolated_service):
     )
     results = await registry.execute_plan(bot, "g1", plan)  # type: ignore[arg-type]
     assert all((not r.supported) and r.degraded for r in results)
+
+
+@pytest.mark.asyncio
+async def test_qq_official_reply_id_resolution_and_40034027_fallback(isolated_service):
+    from fake import (
+        fake_qq_member_add_event,
+        fake_qq_interaction_event,
+        fake_qq_join_request_event,
+        fake_qq_group_message_event,
+    )
+
+    from nonebot_plugin_group_management.adapters.qq_official import QQOfficialExecutor
+
+    executor = QQOfficialExecutor()
+    bot = _make_fake_bot("QQ")
+
+    # 1. GROUP_JOIN_REQUEST 不支持 event_id 被动回复，应直接走主动消息（不传 event_id）
+    jr_event = fake_qq_join_request_event()
+    res_jr = await executor.send_group_message(
+        bot,  # type: ignore[arg-type]
+        group_id="G1",
+        message="待审批提醒",
+        reply_event=jr_event,
+        event_id=jr_event.event_id,
+    )
+    assert res_jr.success is True
+    bot.send_to_group.assert_awaited_with(group_openid="G1", message="待审批提醒")
+
+    # 2. GROUP_MEMBER_ADD 使用 event_id
+    bot.send_to_group.reset_mock()
+    add_event = fake_qq_member_add_event()
+    res_add = await executor.send_group_message(
+        bot,  # type: ignore[arg-type]
+        group_id="G1",
+        message="欢迎入群",
+        reply_event=add_event,
+    )
+    assert res_add.success is True
+    bot.send_to_group.assert_awaited_with(
+        group_openid="G1", message="欢迎入群", event_id="evt-add-001"
+    )
+
+    # 3. INTERACTION_CREATE 必须使用 event_id，而不是把 interaction.id 当作 msg_id
+    bot.send_to_group.reset_mock()
+    inter_event = fake_qq_interaction_event("gm_verify:tok")
+    res_inter = await executor.send_group_message(
+        bot,  # type: ignore[arg-type]
+        group_id="G1",
+        message="验证通过",
+        reply_event=inter_event,
+    )
+    assert res_inter.success is True
+    bot.send_to_group.assert_awaited_with(
+        group_openid="G1", message="验证通过", event_id="evt-inter-001"
+    )
+
+    # 4. GROUP_MESSAGE_CREATE 使用 msg_id
+    bot.send_to_group.reset_mock()
+    msg_event = fake_qq_group_message_event()
+    res_msg = await executor.send_group_message(
+        bot,  # type: ignore[arg-type]
+        group_id="G1",
+        message="收到消息",
+        reply_event=msg_event,
+    )
+    assert res_msg.success is True
+    bot.send_to_group.assert_awaited_with(
+        group_openid="G1", message="收到消息", msg_id="qq-msg-001"
+    )
+
+    # 5. 若显式传入的 event_id 返回 40034027，应自动去掉 event_id 重试一次
+    class FakeNonReplyableError(Exception):
+        code = 40034027
+
+        def __str__(self) -> str:
+            return (
+                "<ActionFailed: 400, code=40034027, "
+                "message=请求参数event_id对应事件不能回复消息>"
+            )
+
+    bot.send_to_group = AsyncMock(
+        side_effect=[
+            FakeNonReplyableError(),
+            SimpleNamespace(id="qq-sent-fallback"),
+        ]
+    )
+    res_fb = await executor.send_group_message(
+        bot,  # type: ignore[arg-type]
+        group_id="G1",
+        message="兜底提醒",
+        event_id="evt-bad",
+    )
+    assert res_fb.success is True
+    assert res_fb.message_id == "qq-sent-fallback"
+    assert bot.send_to_group.await_count == 2
+    assert bot.send_to_group.await_args_list[0].kwargs == {
+        "group_openid": "G1",
+        "message": "兜底提醒",
+        "event_id": "evt-bad",
+    }
+    assert bot.send_to_group.await_args_list[1].kwargs == {
+        "group_openid": "G1",
+        "message": "兜底提醒",
+    }

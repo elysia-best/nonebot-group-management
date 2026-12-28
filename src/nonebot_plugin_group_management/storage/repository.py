@@ -407,6 +407,24 @@ class GroupManagementRepository:
         async with self.db.session() as sess:
             return await sess.get(JoinRequestRow, request_id)
 
+    async def get_latest_join_request_username(
+        self, group_key: str, user_id: str
+    ) -> str:
+        async with self.db.session() as sess:
+            stmt = (
+                select(JoinRequestRow.username)
+                .where(
+                    JoinRequestRow.group_key == group_key,
+                    JoinRequestRow.user_id == user_id,
+                    JoinRequestRow.username != "",
+                    JoinRequestRow.username != user_id,
+                )
+                .order_by(JoinRequestRow.id.desc())
+                .limit(1)
+            )
+            username = (await sess.execute(stmt)).scalar_one_or_none()
+            return str(username or "").strip()
+
     async def list_join_requests(
         self,
         group_key: str | None = None,

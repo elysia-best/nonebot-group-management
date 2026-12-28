@@ -1,7 +1,7 @@
 from nonebot import on_notice
 from nonebot.adapters import Bot, Event
 
-from ..context import extract_context
+from ..context import extract_context, cache_qq_member_username
 from ..services import get_service
 
 
@@ -13,6 +13,15 @@ async def handle_member_joined(bot: Bot, event: Event) -> None:
         return
 
     service = get_service()
+    if ctx.adapter_name == "QQ" and (not ctx.user_name or ctx.user_name == ctx.user_id):
+        fallback_name = await service.repo.get_latest_join_request_username(
+            ctx.group_key, ctx.user_id
+        )
+        if fallback_name:
+            ctx = ctx.model_copy(update={"user_name": fallback_name})
+            cache_qq_member_username(
+                ctx.bot_self_id, ctx.group_id, ctx.user_id, fallback_name
+            )
     _, settings = await service.repo.get_or_create_group(
         group_key=ctx.group_key,
         adapter=ctx.adapter_name,

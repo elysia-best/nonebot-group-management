@@ -5,6 +5,8 @@ import secrets
 from datetime import datetime, timezone, timedelta
 from dataclasses import dataclass
 
+from nonebot_plugin_alconna.uniseg import At, Text, UniMessage
+
 from ..config import get_config
 from .banned_words import normalize_text
 from ..adapters.base import AdapterCapabilities
@@ -49,6 +51,97 @@ def _generate_button_token(group_key: str, user_id: str) -> str:
     payload = f"{group_key}:{user_id}:{nonce}"
     sig = hmac.new(secret.encode(), payload.encode(), hashlib.sha256).hexdigest()[:10]
     return f"{nonce}{sig}"
+
+
+def render_verification_prompt(
+    template: str,
+    *,
+    user_id: str,
+    user_name: str,
+    group_id: str,
+    group_name: str,
+    timeout_sec: int,
+    question: str,
+    max_attempts: int,
+    adapter: str = "",
+) -> UniMessage:
+    """渲染入群验证提示 UniMessage（支持 {at}，未解析出昵称时自动转为 @用户）"""
+    safe_group = group_name or group_id
+    has_nickname = bool(user_name and user_name != user_id)
+
+    def _replace_placeholders(segment: str) -> str:
+        return (
+            segment.replace("{user_id}", user_id)
+            .replace("{group_name}", safe_group)
+            .replace("{group_id}", group_id)
+            .replace("{timeout}", str(timeout_sec))
+            .replace("{question}", question)
+            .replace("{attempts}", str(max_attempts))
+        )
+
+    msg = UniMessage()
+    has_at = False
+    if "{at}" in template:
+        parts = template.split("{at}")
+        for idx, part in enumerate(parts):
+            if part:
+                text = _replace_placeholders(part).replace(
+                    "{user_name}", user_name if has_nickname else user_id
+                )
+                msg.append(Text(text))
+            if idx < len(parts) - 1:
+                msg.append(At("user", user_id))
+                has_at = True
+    elif "{user_name}" in template and not has_nickname:
+        parts = template.split("{user_name}")
+        for idx, part in enumerate(parts):
+            if part:
+                msg.append(Text(_replace_placeholders(part)))
+            if idx < len(parts) - 1:
+                msg.append(At("user", user_id))
+                has_at = True
+    else:
+        rendered = _replace_placeholders(template).replace(
+            "{user_name}", user_name if has_nickname else user_id
+        )
+        if rendered:
+            msg.append(Text(rendered))
+
+    if adapter == "QQ" and not has_at:
+        msg = UniMessage([At("user", user_id), Text(" ")]) + msg
+    return msg
+
+
+def _build_user_notice_action(
+    *,
+    user_id: str,
+    username: str,
+    prefix: str = "",
+    suffix: str = "",
+    auto_delete_sec: int = 20,
+) -> PlannedAction:
+    has_nickname = bool(username and username != user_id)
+    if has_nickname:
+        text = f"{prefix}{username}{suffix}"
+        return PlannedAction(
+            action_type=ActionType.SEND_MESSAGE,
+            target_user_id=user_id,
+            text=text,
+            auto_delete_sec=auto_delete_sec,
+        )
+    msg = UniMessage()
+    if prefix:
+        msg.append(Text(prefix))
+    msg.append(At("user", user_id))
+    if suffix:
+        msg.append(Text(suffix))
+    return PlannedAction(
+        action_type=ActionType.SEND_MESSAGE,
+        target_user_id=user_id,
+        text=f"{prefix}{user_id}{suffix}",
+        auto_delete_sec=auto_delete_sec,
+        metadata={"uni_message": msg},
+    )
 
 
 class VerificationEngine:
@@ -132,24 +225,27 @@ class VerificationEngine:
                 )
             )
 
-        prompt_text = (
-            cfg.prompt_template.replace("{user_name}", username or user_id)
-            .replace("{user_id}", user_id)
-            .replace("{group_name}", group_name or group_id)
-            .replace("{group_id}", group_id)
-            .replace("{timeout}", str(cfg.timeout_sec))
-            .replace("{question}", question)
-            .replace("{attempts}", str(cfg.max_attempts))
+        prompt_msg = render_verification_prompt(
+            cfg.prompt_template,
+            user_id=user_id,
+            user_name=username,
+            group_id=group_id,
+            group_name=group_name,
+            timeout_sec=cfg.timeout_sec,
+            question=question,
+            max_attempts=cfg.max_attempts,
+            adapter=adapter,
         )
         actions.append(
             PlannedAction(
                 action_type=ActionType.SEND_MESSAGE,
                 target_user_id=user_id,
-                text=prompt_text,
+                text=prompt_msg.extract_plain_text(),
                 auto_delete_sec=cfg.auto_delete_prompt_sec,
                 metadata={
                     "verification_id": row.id,
                     "button_token": button_token,
+                    "uni_message": prompt_msg,
                 },
             )
         )
@@ -218,13 +314,11 @@ class VerificationEngine:
                 )
             )
         actions.append(
-            PlannedAction(
-                action_type=ActionType.SEND_MESSAGE,
-                target_user_id=row.user_id,
-                text=(
-                    f"成员 {row.username or row.user_id} {reason}，"
-                    f"已按规则执行 {cfg.timeout_action.value}。"
-                ),
+            _build_user_notice_action(
+                user_id=row.user_id,
+                username=row.username,
+                prefix="成员 ",
+                suffix=f" {reason}，已按规则执行 {cfg.timeout_action.value}。",
                 auto_delete_sec=30,
             )
         )
@@ -310,10 +404,10 @@ class VerificationEngine:
                     )
                 )
             actions.append(
-                PlannedAction(
-                    action_type=ActionType.SEND_MESSAGE,
-                    target_user_id=row.user_id,
-                    text=f"{row.username or row.user_id} 验证通过！",
+                _build_user_notice_action(
+                    user_id=row.user_id,
+                    username=row.username,
+                    suffix=" 验证通过！",
                     auto_delete_sec=20,
                 )
             )
@@ -407,10 +501,10 @@ class VerificationEngine:
                 )
             )
         actions.append(
-            PlannedAction(
-                action_type=ActionType.SEND_MESSAGE,
-                target_user_id=row.user_id,
-                text=f"{row.username or row.user_id} 按钮验证通过！",
+            _build_user_notice_action(
+                user_id=row.user_id,
+                username=row.username,
+                suffix=" 按钮验证通过！",
                 auto_delete_sec=20,
             )
         )
