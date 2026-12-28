@@ -13,6 +13,7 @@ from .base import (
     NormalizedJoinRequest,
 )
 from ..context.models import make_group_key
+from ..context.extractor import resolve_qq_member_info
 
 _QQ_EVENT_ID_REPLYABLE_EVENTS = frozenset(
     {
@@ -279,18 +280,48 @@ class QQOfficialExecutor(GroupAdapterExecutor):
             detail=f"QQ deleted message {message_id}",
         )
 
-    async def _render_plain_message(
-        self, bot: Bot, group_id: str, message: str | UniMessage
-    ) -> str:
+    async def _render_message(
+        self,
+        bot: Bot,
+        group_id: str,
+        message: str | UniMessage,
+        *,
+        for_markdown: bool,
+    ) -> tuple[str, bool]:
         if not isinstance(message, UniMessage):
-            return message
+            return message, False
         parts: list[str] = []
+        has_at = False
         for seg in message:
             if isinstance(seg, Text):
                 parts.append(seg.text)
             elif isinstance(seg, At) and seg.flag == "user" and seg.target:
-                parts.append(f"<@{seg.target}>")
-        return "".join(parts)
+                has_at = True
+                if for_markdown:
+                    parts.append(f"<@{seg.target}>")
+                else:
+                    meta = await resolve_qq_member_info(
+                        bot, group_id, str(seg.target)
+                    )
+                    parts.append(
+                        f"@{meta.username}" if meta.username else "新成员"
+                    )
+        return "".join(parts), has_at
+
+    @staticmethod
+    async def _call_with_reply_fallback(
+        call_fn: Any, kwargs: dict[str, Any]
+    ) -> Any:
+        try:
+            return await call_fn(**kwargs)
+        except Exception as exc:
+            if "event_id" in kwargs and _is_non_replyable_event_error(exc):
+                logger.info(
+                    f"QQ event_id 不可用于回复消息，尝试无 event_id 主动推送: {exc}"
+                )
+                kwargs.pop("event_id", None)
+                return await call_fn(**kwargs)
+            raise
 
     async def send_group_message(
         self,
@@ -302,36 +333,51 @@ class QQOfficialExecutor(GroupAdapterExecutor):
         event_id: str | None = None,
         msg_id: str | None = None,
     ) -> ExecutionResult:
-        plain = await self._render_plain_message(bot, group_id, message)
+        reply_kwargs = _resolve_qq_reply_kwargs(
+            reply_event=reply_event,
+            event_id=event_id,
+            msg_id=msg_id,
+        )
+        md_text, has_at = await self._render_message(
+            bot, group_id, message, for_markdown=True
+        )
+        post_fn = getattr(bot, "post_group_messages", None)
+        if has_at and post_fn is not None:
+            from nonebot.adapters.qq.models.common import MessageMarkdown
+
+            md_kwargs: dict[str, Any] = {
+                "group_openid": group_id,
+                "msg_type": 2,
+                "markdown": MessageMarkdown(content=md_text),
+                **reply_kwargs,
+            }
+            try:
+                resp = await self._call_with_reply_fallback(post_fn, md_kwargs)
+                sent_id = getattr(resp, "id", None) if resp is not None else None
+                return ExecutionResult(
+                    action="send_message",
+                    success=True,
+                    message_id=str(sent_id) if sent_id else None,
+                    detail="sent via QQ official Markdown API",
+                )
+            except Exception as exc:
+                logger.debug(
+                    f"QQ Markdown 消息发送失败，降级为纯文本消息: {exc}"
+                )
+
+        plain, _ = await self._render_message(
+            bot, group_id, message, for_markdown=False
+        )
         kwargs: dict[str, Any] = {
             "group_openid": group_id,
             "message": plain,
-            **_resolve_qq_reply_kwargs(
-                reply_event=reply_event,
-                event_id=event_id,
-                msg_id=msg_id,
-            ),
+            **reply_kwargs,
         }
         try:
-            resp = await bot.send_to_group(**kwargs)  # type: ignore[attr-defined]
+            resp = await self._call_with_reply_fallback(
+                bot.send_to_group, kwargs  # type: ignore[attr-defined]
+            )
         except Exception as exc:
-            if "event_id" in kwargs and _is_non_replyable_event_error(exc):
-                logger.info(
-                    f"QQ event_id 不可用于回复消息，尝试无 event_id 主动推送: {exc}"
-                )
-                kwargs.pop("event_id", None)
-                try:
-                    resp = await bot.send_to_group(**kwargs)  # type: ignore[attr-defined]
-                except Exception as retry_exc:
-                    exc = retry_exc
-                else:
-                    sent_id = getattr(resp, "id", None) if resp is not None else None
-                    return ExecutionResult(
-                        action="send_message",
-                        success=True,
-                        message_id=str(sent_id) if sent_id else None,
-                        detail="sent via QQ official API",
-                    )
             logger.warning(
                 f"QQ send_to_group 失败（可能未开启主动消息或超出推送配额）: {exc}"
             )
@@ -361,16 +407,18 @@ class QQOfficialExecutor(GroupAdapterExecutor):
         event_id: str | None = None,
         msg_id: str | None = None,
     ) -> ExecutionResult:
-        rendered_prompt = await self._render_plain_message(bot, group_id, prompt_text)
         if not button_token:
             return await self.send_group_message(
                 bot,
                 group_id=group_id,
-                message=rendered_prompt,
+                message=prompt_text,
                 reply_event=reply_event,
                 event_id=event_id,
                 msg_id=msg_id,
             )
+        rendered_prompt, _ = await self._render_message(
+            bot, group_id, prompt_text, for_markdown=True
+        )
         try:
             from nonebot.adapters.qq.models.common import (
                 Action,
@@ -423,14 +471,9 @@ class QQOfficialExecutor(GroupAdapterExecutor):
                     msg_id=msg_id,
                 ),
             }
-            try:
-                resp = await bot.post_group_messages(**kwargs)  # type: ignore[attr-defined]
-            except Exception as exc:
-                if "event_id" in kwargs and _is_non_replyable_event_error(exc):
-                    kwargs.pop("event_id", None)
-                    resp = await bot.post_group_messages(**kwargs)  # type: ignore[attr-defined]
-                else:
-                    raise
+            resp = await self._call_with_reply_fallback(
+                bot.post_group_messages, kwargs  # type: ignore[attr-defined]
+            )
             sent_id = getattr(resp, "id", None) if resp is not None else None
             return ExecutionResult(
                 action="send_message",
@@ -440,7 +483,10 @@ class QQOfficialExecutor(GroupAdapterExecutor):
             )
         except Exception as exc:
             logger.warning(f"QQ 按钮验证消息发送失败，自动降级为纯文本口令验证: {exc}")
-            fallback_prompt = rendered_prompt.replace(
+            plain_prompt, _ = await self._render_message(
+                bot, group_id, prompt_text, for_markdown=False
+            )
+            fallback_prompt = plain_prompt.replace(
                 "请点击下方按钮完成入群验证",
                 f"请发送验证口令 {button_token[:6]} 完成入群验证",
             )

@@ -138,22 +138,33 @@ async def test_qq_member_join_verification_and_welcome_display_names(isolated_se
     group_row, _ = await svc.repo.get_or_create_group(group_key)
     assert group_row.group_name == "星尘交流群"
 
-    # 点击验证按钮通过后，验证通过提示与欢迎语都应显示昵称与群名
+    # 点击验证按钮通过后，验证通过提示与欢迎语均正确显示（含 @ 时走 msg_type=2）
+    qq_bot.post_group_messages.reset_mock()
     inter_event = fake_qq_interaction_event(f"gm_verify:{row.button_token}")
     await handle_qq_interaction(qq_bot, inter_event)  # type: ignore[arg-type]
 
     sent_texts = [
         call.kwargs["message"] for call in qq_bot.send_to_group.await_args_list
     ]
+    md_texts = [
+        call.kwargs["markdown"].content
+        for call in qq_bot.post_group_messages.await_args_list
+    ]
     assert all(
         call.kwargs.get("event_id") == "evt-inter-001" and "msg_id" not in call.kwargs
         for call in qq_bot.send_to_group.await_args_list
     )
+    assert all(
+        call.kwargs.get("event_id") == "evt-inter-001"
+        and call.kwargs.get("msg_type") == 2
+        and "msg_id" not in call.kwargs
+        for call in qq_bot.post_group_messages.await_args_list
+    )
     assert any("小明" in text and "验证通过" in text for text in sent_texts)
     assert any(
-        "<@USER_OPENID_1>" in text and "星尘交流群" in text for text in sent_texts
+        "<@USER_OPENID_1>" in text and "星尘交流群" in text for text in md_texts
     )
-    assert all("GROUP_OPENID_1" not in text for text in sent_texts)
+    assert all("GROUP_OPENID_1" not in text for text in sent_texts + md_texts)
 
 
 @pytest.mark.asyncio
@@ -216,18 +227,18 @@ async def test_qq_verification_without_member_api_uses_at_and_join_request_name(
     await handle_member_joined(qq_bot, add_a)  # type: ignore[arg-type]
 
     msg_a = qq_bot.send_to_group.await_args.kwargs["message"]
-    assert "<@OPENID_A>" in msg_a
     assert "小蓝" in msg_a
+    assert "OPENID_A" not in msg_a
     assert "请发送验证口令" in msg_a
 
-    # 2. 无入群申请且 get_group_member 失败时，不应暴露裸 openid，应替换为 <@OPENID_B>
+    # 2. 无入群申请、无成员权限且无 Markdown 权限时，纯文本降级不应泄露裸 openid
     qq_bot.send_to_group.reset_mock()
     add_b = fake_qq_member_add_event(member_openid="OPENID_B", event_id="evt-b")
     await handle_member_joined(qq_bot, add_b)  # type: ignore[arg-type]
 
     msg_b = qq_bot.send_to_group.await_args.kwargs["message"]
-    assert msg_b.startswith("欢迎 <@OPENID_B>！")
-    assert msg_b.replace("<@OPENID_B>", "").find("OPENID_B") == -1
+    assert msg_b.startswith("欢迎 新成员！")
+    assert "OPENID_B" not in msg_b
 
 
 @pytest.mark.asyncio
@@ -290,7 +301,11 @@ async def test_qq_interaction_acks_before_slow_api_calls(isolated_service):
     qq_bot.put_interaction.assert_awaited_once_with(
         interaction_id="inter-001", code=0
     )
-    assert qq_bot.send_to_group.await_count == 1
+    # 无昵称时按钮验证通过提示包含 @，走 msg_type=2 Markdown 让 QQ 解析为真实昵称
+    assert qq_bot.post_group_messages.await_count == 2
+    pass_kwargs = qq_bot.post_group_messages.await_args_list[1].kwargs
+    assert pass_kwargs["msg_type"] == 2
+    assert pass_kwargs["markdown"].content == "<@USER_OPENID_1> 按钮验证通过！"
 
 
 @pytest.mark.asyncio

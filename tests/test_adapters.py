@@ -252,3 +252,39 @@ async def test_qq_official_reply_id_resolution_and_40034027_fallback(isolated_se
         "group_openid": "G1",
         "message": "兜底提醒",
     }
+
+    # 6. UniMessage 含 @ 时优先走 msg_type=2 Markdown，失败时降级为纯文本
+    from nonebot_plugin_alconna.uniseg import At, Text, UniMessage
+
+    bot.post_group_messages = AsyncMock(
+        return_value=SimpleNamespace(id="qq-md-1")
+    )
+    uni = UniMessage([Text("欢迎 "), At("user", "OPENID_U1"), Text("！")])
+    res_md = await executor.send_group_message(
+        bot,  # type: ignore[arg-type]
+        group_id="G1",
+        message=uni,
+        event_id="evt-add",
+    )
+    assert res_md.success is True
+    assert res_md.message_id == "qq-md-1"
+    md_kwargs = bot.post_group_messages.await_args.kwargs
+    assert md_kwargs["msg_type"] == 2
+    assert md_kwargs["markdown"].content == "欢迎 <@OPENID_U1>！"
+    assert md_kwargs["event_id"] == "evt-add"
+
+    bot.post_group_messages = AsyncMock(side_effect=RuntimeError("50056"))
+    bot.get_group_member = AsyncMock(
+        return_value=SimpleNamespace(member_role="member", username="阿强")
+    )
+    bot.send_to_group = AsyncMock(return_value=SimpleNamespace(id="qq-txt-1"))
+    res_txt = await executor.send_group_message(
+        bot,  # type: ignore[arg-type]
+        group_id="G1",
+        message=uni,
+        event_id="evt-add",
+    )
+    assert res_txt.success is True
+    bot.send_to_group.assert_awaited_once_with(
+        group_openid="G1", message="欢迎 @阿强！", event_id="evt-add"
+    )
