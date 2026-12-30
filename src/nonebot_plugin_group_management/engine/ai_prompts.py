@@ -72,7 +72,7 @@ _ACTION_ORDER: dict[PunishAction, int] = {
 _FENCE_RE = re.compile(r"^```(?:json)?\s*\n?(.*?)\n?```$", re.DOTALL | re.IGNORECASE)
 
 
-def _sanitize_untrusted(text: str, max_len: int = 1000) -> str:
+def _sanitize_untrusted(text: str | None, max_len: int = 1000) -> str:
     """对不可信文本进行长度截断与边界标签转义，防止标签逃逸"""
     raw = text or ""
     truncated = False
@@ -268,9 +268,7 @@ def parse_and_guard_message_result(
             suggested_action = settings.ai.message_default_action
 
     if violation:
-        suggested_action = _clamp_action(
-            suggested_action, settings.ai.max_auto_action
-        )
+        suggested_action = _clamp_action(suggested_action, settings.ai.max_auto_action)
     else:
         suggested_action = PunishAction.NONE
 

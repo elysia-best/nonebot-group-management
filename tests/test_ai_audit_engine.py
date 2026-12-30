@@ -19,9 +19,7 @@ def _install_fake_openai(monkeypatch, create_mock: AsyncMock):
     class FakeAsyncOpenAI:
         def __init__(self, **kwargs):
             init_calls.append(kwargs)
-            self.chat = SimpleNamespace(
-                completions=SimpleNamespace(create=create_mock)
-            )
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=create_mock))
 
     monkeypatch.setattr("openai.AsyncOpenAI", FakeAsyncOpenAI)
     return init_calls
@@ -85,7 +83,9 @@ async def test_spec_ai_01_uses_openai_async_chat_completions_only(
     assert init_calls[0]["timeout"] == 15
 
     create_mock.assert_awaited_once()
-    kwargs = create_mock.await_args.kwargs
+    create_call = create_mock.await_args
+    assert create_call is not None
+    kwargs = create_call.kwargs
     assert kwargs["model"] == "gpt-4o-mini"
     assert kwargs["temperature"] == 0.1
     assert kwargs["max_tokens"] == 512
@@ -282,9 +282,7 @@ async def test_spec_ai_04_message_audit_triggers_punishment_and_stops_propagatio
 
 
 @pytest.mark.asyncio
-async def test_spec_ai_05_message_audit_skip_conditions(
-    isolated_service, monkeypatch
-):
+async def test_spec_ai_05_message_audit_skip_conditions(isolated_service, monkeypatch):
     """SPEC-AI-05: 跳过条件（管理员豁免 / 过短消息 / 本地规则已命中 / 未达阈值）"""
     from nonebot_plugin_group_management.storage.schemas import GroupSettings
     from nonebot_plugin_group_management.handlers.message_pipeline import (

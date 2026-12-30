@@ -4,6 +4,7 @@ from datetime import timedelta
 
 from nonebot import logger
 from nonebot.adapters import Bot, Event
+from nonebot.exception import ApiNotAvailable
 from nonebot_plugin_alconna.uniseg import At, Text, UniMessage
 
 from .base import (
@@ -300,18 +301,12 @@ class QQOfficialExecutor(GroupAdapterExecutor):
                 if for_markdown:
                     parts.append(f"<@{seg.target}>")
                 else:
-                    meta = await resolve_qq_member_info(
-                        bot, group_id, str(seg.target)
-                    )
-                    parts.append(
-                        f"@{meta.username}" if meta.username else "新成员"
-                    )
+                    meta = await resolve_qq_member_info(bot, group_id, str(seg.target))
+                    parts.append(f"@{meta.username}" if meta.username else "新成员")
         return "".join(parts), has_at
 
     @staticmethod
-    async def _call_with_reply_fallback(
-        call_fn: Any, kwargs: dict[str, Any]
-    ) -> Any:
+    async def _call_with_reply_fallback(call_fn: Any, kwargs: dict[str, Any]) -> Any:
         try:
             return await call_fn(**kwargs)
         except Exception as exc:
@@ -361,9 +356,7 @@ class QQOfficialExecutor(GroupAdapterExecutor):
                     detail="sent via QQ official Markdown API",
                 )
             except Exception as exc:
-                logger.debug(
-                    f"QQ Markdown 消息发送失败，降级为纯文本消息: {exc}"
-                )
+                logger.debug(f"QQ Markdown 消息发送失败，降级为纯文本消息: {exc}")
 
         plain, _ = await self._render_message(
             bot, group_id, message, for_markdown=False
@@ -375,7 +368,8 @@ class QQOfficialExecutor(GroupAdapterExecutor):
         }
         try:
             resp = await self._call_with_reply_fallback(
-                bot.send_to_group, kwargs  # type: ignore[attr-defined]
+                bot.send_to_group,
+                kwargs,  # type: ignore[attr-defined]
             )
         except Exception as exc:
             logger.warning(
@@ -393,6 +387,96 @@ class QQOfficialExecutor(GroupAdapterExecutor):
             success=True,
             message_id=str(sent_id) if sent_id else None,
             detail="sent via QQ official API",
+        )
+
+    async def send_join_approval_notice(
+        self,
+        bot: Bot,
+        *,
+        group_id: str,
+        request_id: int,
+        text: str,
+        reply_event: Event | None = None,
+        event_id: str | None = None,
+    ) -> ExecutionResult:
+        post = getattr(bot, "post_group_messages", None)
+        bot_info = getattr(bot, "bot_info", None)
+        intent = getattr(bot_info, "intent", None)
+        interaction_disabled = getattr(
+            bot_info, "use_websocket", False
+        ) and not getattr(intent, "interaction", True)
+        if (
+            self.capabilities.button_interaction
+            and callable(post)
+            and not interaction_disabled
+        ):
+            try:
+                from nonebot.adapters.qq.models.common import (
+                    Action,
+                    Button,
+                    Permission,
+                    RenderData,
+                    InlineKeyboard,
+                    MessageKeyboard,
+                    MessageMarkdown,
+                    InlineKeyboardRow,
+                )
+
+                buttons = [
+                    Button(
+                        id=f"gm_audit_{decision}",
+                        render_data=RenderData(label=label, style=style),
+                        action=Action(
+                            type=1,
+                            permission=Permission(type=1),
+                            data=f"gm_audit:{decision}:{request_id}",
+                            unsupport_tips="当前版本暂不支持审批按钮，请升级 QQ",
+                        ),
+                    )
+                    for decision, label, style in (
+                        ("approve", "通过", 1),
+                        ("reject", "拒绝", 0),
+                    )
+                ]
+                response = await self._call_with_reply_fallback(
+                    post,
+                    {
+                        "group_openid": group_id,
+                        "msg_type": 2,
+                        "markdown": MessageMarkdown(
+                            content=f"{text}\n处理：请管理员点击下方按钮。"
+                        ),
+                        "keyboard": MessageKeyboard(
+                            content=InlineKeyboard(
+                                rows=[InlineKeyboardRow(buttons=buttons)]
+                            )
+                        ),
+                        **_resolve_qq_reply_kwargs(
+                            reply_event=reply_event, event_id=event_id, msg_id=None
+                        ),
+                    },
+                )
+            except (ImportError, ApiNotAvailable) as exc:
+                logger.debug(f"QQ 适配器不支持审批按钮，改用文字审批: {exc}")
+            except Exception as exc:
+                if getattr(exc, "code", None) not in {50056, 304057}:
+                    raise
+                logger.debug(f"QQ 审批卡片没有发送权限，改用文字审批: {exc}")
+            else:
+                message_id = getattr(response, "id", None)
+                return ExecutionResult(
+                    action="send_message",
+                    message_id=str(message_id) if message_id else None,
+                    detail="sent QQ join approval card",
+                )
+
+        return await super().send_join_approval_notice(
+            bot,
+            group_id=group_id,
+            request_id=request_id,
+            text=text,
+            reply_event=reply_event,
+            event_id=event_id,
         )
 
     async def send_verification_prompt(
@@ -472,7 +556,8 @@ class QQOfficialExecutor(GroupAdapterExecutor):
                 ),
             }
             resp = await self._call_with_reply_fallback(
-                bot.post_group_messages, kwargs  # type: ignore[attr-defined]
+                bot.post_group_messages,
+                kwargs,  # type: ignore[attr-defined]
             )
             sent_id = getattr(resp, "id", None) if resp is not None else None
             return ExecutionResult(

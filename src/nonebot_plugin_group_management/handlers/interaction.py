@@ -1,8 +1,11 @@
+import re
+
 from nonebot import logger, on_notice
 from nonebot.adapters import Bot, Event
 
 from ..context import extract_context
 from ..services import get_service
+from ..storage.schemas import ActionPlan, ActionType, PlannedAction
 
 interaction_matcher = on_notice(priority=4, block=False)
 
@@ -33,9 +36,7 @@ async def handle_qq_interaction(bot: Bot, event: Event) -> None:
     if not button_data or not interaction_id:
         return
 
-    logger.debug(
-        f"收到 QQ 按钮交互事件: id={interaction_id}, data={button_data}"
-    )
+    logger.debug(f"收到 QQ 按钮交互事件: id={interaction_id}, data={button_data}")
     service = get_service()
     executor = service.registry.get_executor(bot)
 
@@ -85,21 +86,42 @@ async def handle_qq_interaction(bot: Bot, event: Event) -> None:
                 )
         return
 
-    if button_data.startswith(("gm_audit:approve:", "gm_audit:reject:")):
-        ctx = await extract_context(bot, event)
-        if ctx is None or not ctx.is_admin:
-            await executor.ack_interaction(bot, interaction_id=interaction_id, code=1)
-            return
-        parts = button_data.split(":")
-        if len(parts) != 3 or not parts[2].isdigit():
+    if button_data.startswith("gm_audit:"):
+        match = re.fullmatch(
+            r"gm_audit:(approve|reject):([1-9][0-9]{0,18})", button_data
+        )
+        if match is None or not getattr(event, "group_openid", None):
             await executor.ack_interaction(bot, interaction_id=interaction_id, code=1)
             return
         await executor.ack_interaction(bot, interaction_id=interaction_id, code=0)
-        approve = parts[1] == "approve"
-        req_id = int(parts[2])
-        await service.decide_join_request_by_id(
-            req_id,
+        ctx = await extract_context(bot, event)
+        if ctx is None or not ctx.is_admin:
+            return
+        approve = match[1] == "approve"
+        request_id = int(match[2])
+        ok, detail, _ = await service.decide_join_request_by_id(
+            request_id,
             approve=approve,
             operator_id=ctx.user_id,
             bot=bot,
+            group_key=ctx.group_key,
+        )
+        decision_text = "已通过" if approve else "已拒绝"
+        text = (
+            f"申请 #{request_id} {decision_text}"
+            if ok
+            else f"申请 #{request_id} 审批失败：{detail}"
+        )
+        await service.execute_and_log_plan(
+            bot,
+            group_key=ctx.group_key,
+            group_id=ctx.group_id,
+            plan=ActionPlan(
+                module="join_audit",
+                reason="发送按钮审批结果",
+                actions=[PlannedAction(action_type=ActionType.SEND_MESSAGE, text=text)],
+            ),
+            user_id=ctx.user_id,
+            event=event,
+            event_id=ctx.event_id,
         )

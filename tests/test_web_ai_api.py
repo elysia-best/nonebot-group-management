@@ -3,6 +3,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 import httpx
+import httpx2
 import openai
 import pytest
 
@@ -251,7 +252,7 @@ async def test_spec_web_ai_04_provider_connectivity_test_endpoint(
         # 场景 B: AuthenticationError -> 返回 200 且 ok=false
         auth_err = openai.AuthenticationError(
             "Invalid API key",
-            response=httpx.Response(401, request=httpx.Request("POST", "https://x")),
+            response=httpx2.Response(401, request=httpx2.Request("POST", "https://x")),
             body=None,
         )
         fail_create = AsyncMock(side_effect=auth_err)

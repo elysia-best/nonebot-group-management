@@ -4,3 +4,6 @@ extend-exclude = [
   "frontend/pnpm-lock.yaml",
   "uv.lock",
 ]
+
+[default.extend-identifiers]
+unsupport_tips = "unsupport_tips"

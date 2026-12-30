@@ -127,8 +127,7 @@ async def process_normalized_join_request(
             f"【待审批入群申请 #{decision.request_id}】\n"
             f"用户：{user_display}\n"
             f"附言：{req.comment or '（无）'}\n"
-            f"风控分：{decision.risk_score}（{reasons}）\n"
-            f"处理：/gm audit approve {decision.request_id} 或前往 Web 后台审批"
+            f"风控分：{decision.risk_score}（{reasons}）"
         )
         plan = ActionPlan(
             module="join_audit",
@@ -138,6 +137,7 @@ async def process_normalized_join_request(
                     action_type=ActionType.SEND_MESSAGE,
                     target_user_id=req.user_id,
                     text=notice_text,
+                    metadata={"approval_request_id": decision.request_id},
                 )
             ],
         )

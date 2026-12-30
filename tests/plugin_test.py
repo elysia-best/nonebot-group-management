@@ -161,9 +161,7 @@ async def test_qq_member_join_verification_and_welcome_display_names(isolated_se
         for call in qq_bot.post_group_messages.await_args_list
     )
     assert any("小明" in text and "验证通过" in text for text in sent_texts)
-    assert any(
-        "<@USER_OPENID_1>" in text and "星尘交流群" in text for text in md_texts
-    )
+    assert any("<@USER_OPENID_1>" in text and "星尘交流群" in text for text in md_texts)
     assert all("GROUP_OPENID_1" not in text for text in sent_texts + md_texts)
 
 
@@ -298,9 +296,7 @@ async def test_qq_interaction_acks_before_slow_api_calls(isolated_service):
 
     # 必须在任何外部 HTTP 查询之前完成 put_interaction ACK（满足 QQ 3 秒限制）
     assert call_order[0] == "put_interaction"
-    qq_bot.put_interaction.assert_awaited_once_with(
-        interaction_id="inter-001", code=0
-    )
+    qq_bot.put_interaction.assert_awaited_once_with(interaction_id="inter-001", code=0)
     # 无昵称时按钮验证通过提示包含 @，走 msg_type=2 Markdown 让 QQ 解析为真实昵称
     assert qq_bot.post_group_messages.await_count == 2
     pass_kwargs = qq_bot.post_group_messages.await_args_list[1].kwargs
@@ -351,6 +347,8 @@ async def test_qq_join_request_resolves_group_name_and_username(isolated_service
     assert group_row.group_name == "开发讨论群"
     notice_kwargs = qq_bot.send_to_group.await_args.kwargs
     assert "小红" in notice_kwargs["message"]
+    assert "/gm audit approve " in notice_kwargs["message"]
+    assert "/gm audit reject " in notice_kwargs["message"]
     assert "event_id" not in notice_kwargs
     assert "msg_id" not in notice_kwargs
 
@@ -360,6 +358,94 @@ async def test_qq_join_request_resolves_group_name_and_username(isolated_service
     notice_kwargs_no_raw = qq_bot.send_to_group.await_args.kwargs
     assert "event_id" not in notice_kwargs_no_raw
     assert "msg_id" not in notice_kwargs_no_raw
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("decision", "platform_op", "status"),
+    [("approve", "approve", "approved"), ("reject", "decline", "rejected")],
+)
+async def test_qq_join_approval_buttons(
+    isolated_service, decision, platform_op, status
+):
+    from nonebot_plugin_group_management.storage.schemas import (
+        GroupSettings,
+        JoinAuditMode,
+    )
+    from nonebot_plugin_group_management.adapters.qq_official import (
+        normalize_qq_join_request,
+    )
+    from nonebot_plugin_group_management.handlers.interaction import (
+        handle_qq_interaction,
+    )
+    from nonebot_plugin_group_management.handlers.join_request import (
+        process_normalized_join_request,
+    )
+
+    settings = GroupSettings()
+    settings.join_audit.enabled = True
+    settings.join_audit.mode = JoinAuditMode.MANUAL
+    settings.join_audit.notify_group_on_manual = True
+    await isolated_service.repo.update_group_settings("QQ:GROUP_OPENID_1", settings)
+
+    async def lookup_member(*, group_openid, member_openid):
+        bot.put_interaction.assert_awaited()
+        role = "admin" if member_openid == "ADMIN" else "member"
+        return SimpleNamespace(member_role=role, username=member_openid)
+
+    bot = SimpleNamespace(
+        adapter=SimpleNamespace(get_name=QQAdapter.get_name),
+        self_id="qq_approval_bot",
+        get_group_member=AsyncMock(side_effect=lookup_member),
+        post_group_messages=AsyncMock(return_value=SimpleNamespace(id="approval-card")),
+        send_to_group=AsyncMock(return_value=SimpleNamespace(id="approval-result")),
+        approval_join_request=AsyncMock(),
+        put_interaction=AsyncMock(),
+    )
+    event = fake_qq_join_request_event(username="申请人")
+    request = normalize_qq_join_request(bot, event)  # type: ignore[arg-type]
+    await process_normalized_join_request(bot, request, raw_event=event)  # type: ignore[arg-type]
+
+    card = bot.post_group_messages.await_args.kwargs
+    assert card["msg_type"] == 2
+    assert "event_id" not in card
+    assert "/gm audit" not in card["markdown"].content
+    bot.send_to_group.assert_not_awaited()
+    buttons = card["keyboard"].content.rows[0].buttons
+    assert [button.render_data.label for button in buttons] == ["通过", "拒绝"]
+    assert all(button.action.type == 1 for button in buttons)
+    payloads = {
+        button.action.data.split(":")[1]: button.action.data for button in buttons
+    }
+    payload = payloads[decision]
+    request_id = int(payload.split(":")[-1])
+
+    member_click = fake_qq_interaction_event(payload, group_member_openid="MEMBER")
+    other_group_click = fake_qq_interaction_event(
+        payload, group_openid="OTHER_GROUP", group_member_openid="ADMIN"
+    )
+    await handle_qq_interaction(bot, member_click)  # type: ignore[arg-type]
+    await handle_qq_interaction(bot, other_group_click)  # type: ignore[arg-type]
+    bot.approval_join_request.assert_not_awaited()
+    bot.put_interaction.reset_mock()
+
+    admin_click = fake_qq_interaction_event(payload, group_member_openid="ADMIN")
+    other_decision = "reject" if decision == "approve" else "approve"
+    duplicate_click = fake_qq_interaction_event(
+        payloads[other_decision], id="duplicate", group_member_openid="ADMIN"
+    )
+    await handle_qq_interaction(bot, admin_click)  # type: ignore[arg-type]
+    await handle_qq_interaction(bot, duplicate_click)  # type: ignore[arg-type]
+    assert bot.approval_join_request.await_count == 1
+    assert bot.approval_join_request.await_args.kwargs["op"] == platform_op
+    row = await isolated_service.repo.get_join_request(request_id)
+    assert row is not None
+    assert row.status == status
+    assert row.decided_by == "ADMIN"
+    assert any(
+        "无法重复审批" in call.kwargs["message"]
+        for call in bot.send_to_group.await_args_list
+    )
 
 
 @pytest.mark.asyncio

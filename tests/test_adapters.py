@@ -21,6 +21,51 @@ def _make_fake_bot(adapter_name: str, self_id: str = "bot1"):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("code", "falls_back"), [(50056, True), (304057, True), (123, False), (None, True)]
+)
+async def test_qq_approval_notice_fallback_only_when_unsupported(
+    isolated_service, code, falls_back
+):
+    from nonebot.drivers import Response
+    from nonebot.adapters.qq.exception import ActionFailed
+
+    from nonebot_plugin_group_management.storage.schemas import (
+        ActionType,
+        PlannedAction,
+    )
+
+    bot = _make_fake_bot("QQ")
+    error = ActionFailed(Response(400, content=f'{{"code": {code}}}'))
+    bot.post_group_messages = AsyncMock(side_effect=error)
+    if code is None:
+        bot.bot_info = SimpleNamespace(
+            use_websocket=True, intent=SimpleNamespace(interaction=False)
+        )
+    result = await isolated_service.registry.execute_action(
+        bot,
+        "group1",
+        PlannedAction(
+            action_type=ActionType.SEND_MESSAGE,
+            text="待审批入群申请",
+            metadata={"approval_request_id": 42},
+        ),
+    )
+    if code is None:
+        bot.post_group_messages.assert_not_awaited()
+    else:
+        bot.post_group_messages.assert_awaited_once()
+    assert result.success is falls_back
+    if falls_back:
+        bot.send_to_group.assert_awaited_once()
+        text = bot.send_to_group.await_args.kwargs["message"]
+        assert "/gm audit approve 42" in text
+        assert "/gm audit reject 42" in text
+    else:
+        bot.send_to_group.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_registry_routes_onebot_v11(isolated_service):
     from nonebot_plugin_group_management.adapters import create_default_registry
     from nonebot_plugin_group_management.storage.schemas import (
@@ -256,9 +301,7 @@ async def test_qq_official_reply_id_resolution_and_40034027_fallback(isolated_se
     # 6. UniMessage 含 @ 时优先走 msg_type=2 Markdown，失败时降级为纯文本
     from nonebot_plugin_alconna.uniseg import At, Text, UniMessage
 
-    bot.post_group_messages = AsyncMock(
-        return_value=SimpleNamespace(id="qq-md-1")
-    )
+    bot.post_group_messages = AsyncMock(return_value=SimpleNamespace(id="qq-md-1"))
     uni = UniMessage([Text("欢迎 "), At("user", "OPENID_U1"), Text("！")])
     res_md = await executor.send_group_message(
         bot,  # type: ignore[arg-type]
@@ -268,7 +311,9 @@ async def test_qq_official_reply_id_resolution_and_40034027_fallback(isolated_se
     )
     assert res_md.success is True
     assert res_md.message_id == "qq-md-1"
-    md_kwargs = bot.post_group_messages.await_args.kwargs
+    md_call = bot.post_group_messages.await_args
+    assert md_call is not None
+    md_kwargs = md_call.kwargs
     assert md_kwargs["msg_type"] == 2
     assert md_kwargs["markdown"].content == "欢迎 <@OPENID_U1>！"
     assert md_kwargs["event_id"] == "evt-add"

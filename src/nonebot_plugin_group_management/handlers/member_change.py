@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 from nonebot import on_notice
 from nonebot.adapters import Bot, Event
 
@@ -18,7 +20,7 @@ async def handle_member_joined(bot: Bot, event: Event) -> None:
             ctx.group_key, ctx.user_id
         )
         if fallback_name:
-            ctx = ctx.model_copy(update={"user_name": fallback_name})
+            ctx = replace(ctx, user_name=fallback_name)
             cache_qq_member_username(
                 ctx.bot_self_id, ctx.group_id, ctx.user_id, fallback_name
             )

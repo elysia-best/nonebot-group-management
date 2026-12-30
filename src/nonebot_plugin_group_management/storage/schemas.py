@@ -104,8 +104,7 @@ class VerificationConfig(BaseModel):
     timeout_mute_sec: int = Field(default=3600, ge=60)
     qa_pool: list[QARule] = Field(default_factory=list)
     prompt_template: str = (
-        "欢迎 {at}！请在 {timeout} 秒内完成验证：{question}"
-        "（剩余 {attempts} 次机会）"
+        "欢迎 {at}！请在 {timeout} 秒内完成验证：{question}（剩余 {attempts} 次机会）"
     )
     auto_delete_prompt_sec: int = Field(default=0, ge=0)
 

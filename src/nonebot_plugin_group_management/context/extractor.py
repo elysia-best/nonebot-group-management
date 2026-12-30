@@ -200,9 +200,7 @@ async def resolve_user_profile(bot: Bot, user_id: str) -> UserProfile:
         return UserProfile()
 
     try:
-        raw = await bot.call_api(
-            "get_stranger_info", user_id=uid_int, no_cache=False
-        )
+        raw = await bot.call_api("get_stranger_info", user_id=uid_int, no_cache=False)
     except Exception as exc:
         logger.debug(f"OneBot V11 用户画像查询失败({user_id}): {exc}")
         return UserProfile()

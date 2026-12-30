@@ -1,4 +1,6 @@
 from typing import Any
+from asyncio import Lock
+from weakref import WeakValueDictionary
 from datetime import datetime, timezone, timedelta
 
 import nonebot
@@ -84,6 +86,9 @@ class GroupManagementService:
         registry: AdapterRegistry | None = None,
     ) -> None:
         self.repo = repo or GroupManagementRepository()
+        self._join_decision_locks: WeakValueDictionary[int, Lock] = (
+            WeakValueDictionary()
+        )
         self.registry = registry or create_default_registry()
         self.ai_audit = AIAuditEngine(self.repo)
         self.join_audit = JoinAuditEngine(self.repo, ai_audit=self.ai_audit)
@@ -202,9 +207,40 @@ class GroupManagementService:
         reason: str | None = None,
         add_blacklist: bool = False,
         bot: Bot | None = None,
+        group_key: str | None = None,
+    ) -> tuple[bool, str, dict[str, Any]]:
+        if not 0 < request_id < 2**63:
+            return False, "无效的入群申请编号", {}
+        async with self._join_decision_locks.setdefault(request_id, Lock()):
+            return await self._decide_join_request(
+                request_id,
+                approve=approve,
+                operator_id=operator_id,
+                reason=reason,
+                add_blacklist=add_blacklist,
+                bot=bot,
+                group_key=group_key,
+            )
+
+    async def _decide_join_request(
+        self,
+        request_id: int,
+        *,
+        approve: bool,
+        operator_id: str,
+        reason: str | None,
+        add_blacklist: bool,
+        bot: Bot | None,
+        group_key: str | None,
     ) -> tuple[bool, str, dict[str, Any]]:
         row = await self.repo.get_join_request(request_id)
-        if row is None:
+        if row is None or (
+            group_key is not None
+            and (
+                row.group_key != group_key
+                or (bot is not None and row.bot_self_id != bot.self_id)
+            )
+        ):
             return False, "未找到该入群申请记录", {}
         if row.status != JoinRequestStatus.PENDING.value:
             return False, f"该申请当前状态为 {row.status}，无法重复审批", {}

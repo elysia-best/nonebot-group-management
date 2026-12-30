@@ -268,7 +268,11 @@ async def handle_gm(bot: Bot, event: Event, result: Arparma) -> None:
         elif result.find("audit.approve"):
             req_id = int(result.all_matched_args["request_id"])
             ok, detail, _ = await service.decide_join_request_by_id(
-                req_id, approve=True, operator_id=ctx.user_id, bot=bot
+                req_id,
+                approve=True,
+                operator_id=ctx.user_id,
+                bot=bot,
+                group_key=ctx.group_key,
             )
             await _send_reply(
                 f"申请 #{req_id} 审批通过{'成功' if ok else f'失败：{detail}'}"
@@ -284,6 +288,7 @@ async def handle_gm(bot: Bot, event: Event, result: Arparma) -> None:
                 reason=str(reason) if reason else None,
                 add_blacklist=add_bl,
                 bot=bot,
+                group_key=ctx.group_key,
             )
             await _send_reply(
                 f"申请 #{req_id} 拒绝{'成功' if ok else f'失败：{detail}'}"

@@ -125,9 +125,7 @@ class AIAuditEngine:
             content = resp.choices[0].message.content or ""
             res = parse_and_guard_message_result(content, settings)
         except Exception as exc:
-            logger.warning(
-                f"[{ctx.group_key}] AI 消息审核异常，已安全放行: {exc}"
-            )
+            logger.warning(f"[{ctx.group_key}] AI 消息审核异常，已安全放行: {exc}")
             await self.repo.add_audit_log(
                 group_key=ctx.group_key,
                 adapter=ctx.adapter_name,

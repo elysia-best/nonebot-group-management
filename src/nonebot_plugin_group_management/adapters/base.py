@@ -144,6 +144,27 @@ class GroupAdapterExecutor(ABC):
     ) -> ExecutionResult:
         raise NotImplementedError
 
+    async def send_join_approval_notice(
+        self,
+        bot: Bot,
+        *,
+        group_id: str,
+        request_id: int,
+        text: str,
+        reply_event: Event | None = None,
+        event_id: str | None = None,
+    ) -> ExecutionResult:
+        return await self.send_group_message(
+            bot,
+            group_id=group_id,
+            message=(
+                f"{text}\n处理：发送 /gm audit approve {request_id} 通过，"
+                f"或发送 /gm audit reject {request_id} 拒绝。"
+            ),
+            reply_event=reply_event,
+            event_id=event_id,
+        )
+
     async def send_verification_prompt(
         self,
         bot: Bot,
@@ -237,6 +258,16 @@ class AdapterRegistry:
                 )
 
             if action.action_type == ActionType.SEND_MESSAGE:
+                approval_request_id = action.metadata.get("approval_request_id")
+                if isinstance(approval_request_id, int):
+                    return await executor.send_join_approval_notice(
+                        bot,
+                        group_id=group_id,
+                        request_id=approval_request_id,
+                        text=action.text or "",
+                        reply_event=event,
+                        event_id=event_id,
+                    )
                 button_token = action.metadata.get("button_token")
                 uni_msg: str | UniMessage = action.metadata.get(
                     "uni_message", action.text or ""
